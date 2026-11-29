@@ -1,0 +1,18 @@
+{
+  "name": "pi-landrun",
+  "version": "0.1.0",
+  "description": "Landlock (landrun) sandbox for pi's bash tool, with grant-prompting for outside-cwd reads",
+  "type": "module",
+  "private": true,
+  "keywords": [
+    "pi",
+    "pi-package",
+    "sandbox",
+    "landlock",
+    "landrun"
+  ],
+  "license": "MIT",
+  "pi": {
+    "extensions": ["./src/landrun.ts"]
+  }
+}

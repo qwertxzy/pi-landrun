@@ -1,0 +1,5 @@
+# Vendored/downloaded landrun binaries land here if ever fetched locally —
+# the ansible role vendors the real one under roles/pi_setup/files/.
+bin/
+node_modules/
+*.log
