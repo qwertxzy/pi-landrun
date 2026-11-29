@@ -23,8 +23,8 @@ export function looksLikeSandboxDenial(
 
 const MAX_SUGGESTED = 3;
 
-/** Quoted absolute paths and ~/... tokens, in order of appearance. */
-function extractPaths(output: string): string[] {
+/** Quoted absolute paths and ~/... tokens, in order of appearance. Exported for the entry's granted-check. */
+export function extractPaths(output: string): string[] {
 	const re = /(?:^|\s|['"(])((?:\/|~\/)[^\s'"#:|;&<>()[\]]+)/g;
 	const seen = new Set<string>();
 	const out: string[] = [];

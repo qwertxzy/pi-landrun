@@ -1,0 +1,490 @@
+// src/landrun.ts
+import fs2 from "node:fs";
+import os3 from "node:os";
+import path3 from "node:path";
+import { Type } from "typebox";
+import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
+
+// src/config.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+var defaults = {
+  enabled: true,
+  extraReadPaths: [],
+  extraWritePaths: [],
+  envIgnore: [],
+  timeout: 600
+};
+var FIELD_KEYS = ["enabled", "extraReadPaths", "extraWritePaths", "envIgnore", "timeout"];
+function expandTilde(p) {
+  if (p === "~") return os.homedir();
+  if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
+  return p;
+}
+function readLevel(file, warnings) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return {};
+  }
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    warnings.push(`${file}: invalid JSON (${e.message}), ignoring this level`);
+    return {};
+  }
+}
+async function loadLandrunConfig(cwd) {
+  const warnings = [];
+  const global = readLevel(path.join(os.homedir(), ".pi", "agent", "landrun.json"), warnings);
+  const project = readLevel(path.join(cwd, ".pi", "landrun.json"), warnings);
+  const merged = { ...defaults };
+  for (const key of FIELD_KEYS) {
+    const value = project[key] ?? global[key];
+    if (value !== void 0) merged[key] = value;
+  }
+  if (merged.timeout <= 0 || !Number.isFinite(merged.timeout)) {
+    warnings.push(`invalid timeout ${merged.timeout}, using default`);
+    merged.timeout = defaults.timeout;
+  }
+  merged.extraReadPaths = merged.extraReadPaths.map(expandTilde);
+  merged.extraWritePaths = merged.extraWritePaths.map(expandTilde);
+  return { ...merged, warnings };
+}
+
+// src/policy.ts
+import os2 from "node:os";
+import path2 from "node:path";
+function buildLandrunArgs(cfg, cwd, grants = [], env = process.env) {
+  const home = env.HOME && env.HOME !== "" ? env.HOME : os2.homedir();
+  const ignore = cfg.envIgnore.map((re) => new RegExp(re));
+  const rwx = [cwd, "/tmp", "/var/tmp", `${home}/.pi`, `${home}/.local`, ...cfg.extraWritePaths];
+  const ro = ["/etc", "/usr/share", "/proc", "/sys", `${home}/.pi`, `${home}/.local`, ...cfg.extraReadPaths];
+  const rw = ["/dev/null", "/dev/shm"];
+  const rox = ["/usr", "/bin", "/sbin", "/lib", "/lib64"];
+  const unix = ["/run/systemd/resolve"];
+  for (const grant of grants) {
+    const p = path2.resolve(grant.path);
+    if (p.startsWith("/dev/") || p.startsWith("/proc/") || p.startsWith("/sys/")) continue;
+    rwx.push(p);
+  }
+  const envKeys = Object.keys(env).filter((k) => env[k] !== void 0).filter((k) => !ignore.some((re) => re.test(k))).sort();
+  const argv = ["--ignore-missing"];
+  argv.push("--unrestricted-network");
+  for (const u of unix) argv.push("--unix", u);
+  for (const group of [
+    ["--rwx", rwx],
+    ["--ro", ro],
+    ["--rw", rw],
+    ["--rox", rox]
+  ]) {
+    if (group[1].length > 0) argv.push(group[0], group[1].join(","));
+  }
+  argv.push("--add-exec");
+  for (const key of envKeys) argv.push("--env", key);
+  return argv;
+}
+
+// src/hint.ts
+var DENIAL_EXIT_CODES = /* @__PURE__ */ new Set([1, 126]);
+function looksLikeSandboxDenial(exitCode, stdoutTail, stderrTail) {
+  if (exitCode === 0) return false;
+  if (exitCode !== null && !DENIAL_EXIT_CODES.has(exitCode)) return false;
+  const output = `${stdoutTail}
+${stderrTail}`;
+  return /permission denied|operation not permitted|\beacces\b/i.test(output);
+}
+var MAX_SUGGESTED = 3;
+function extractPaths(output) {
+  const re = /(?:^|\s|['"(])((?:\/|~\/)[^\s'"#:|;&<>()[\]]+)/g;
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  let m;
+  re.lastIndex = 0;
+  while ((m = re.exec(output)) !== null) {
+    let p = m[1].replace(/[.,;:!?)"'`]+$/, "");
+    if (p === "" || p === "/") continue;
+    if (seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+  }
+  return out.slice(-MAX_SUGGESTED).reverse();
+}
+function buildHint(output) {
+  const paths = extractPaths(output);
+  if (paths.length === 0) {
+    return "\n\n[pi-landrun] This command ran inside the landrun sandbox and hit filesystem permissions. The output does not name a path \u2014 identify the denied path from the output above, or run it with details, and call the grant tool with that path, or rerun the command.";
+  }
+  const listed = paths.map((p) => `- suggested path: ${p}`).join("\n");
+  return `
+
+[pi-landrun] This command ran inside the landrun sandbox and hit filesystem permissions. If one of these is what you need, call the grant tool with it,
+${listed}
+then rerun the command. If the path you need is not listed, identify it from the output above and grant it explicitly.`;
+}
+
+// src/landrunOps.ts
+import { spawn, spawnSync } from "node:child_process";
+function detectAbi(landrunBin, run = () => {
+  const r = spawnSync(landrunBin, ["--log-level", "debug", "--rox", "/usr", "--", "/bin/true"], {
+    encoding: "utf8",
+    timeout: 3e4
+  });
+  if (r.error) throw new Error(`pi-landrun: cannot run ${landrunBin}: ${r.error.message}`);
+  return { stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}) {
+  const { stdout, stderr } = run();
+  const combined = `${stdout}
+${stderr}`;
+  const m = /Detected Landlock ABI v(\d+)/.exec(combined);
+  if (!m) {
+    throw new Error(`pi-landrun: could not detect Landlock ABI (is landrun supported?). Output: ${combined.slice(0, 300)}`);
+  }
+  const abi = Number(m[1]);
+  return { abi, netTight: abi >= 10 };
+}
+function killSignalNumber(name) {
+  const map = { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 };
+  return map[name] ?? 15;
+}
+function createLandrunOperations(opts) {
+  const TAIL_BYTES = 8192;
+  let stdoutTail = "";
+  let stderrTail = "";
+  const ops = {
+    async exec(command, cwd, options) {
+      stdoutTail = "";
+      stderrTail = "";
+      const shell = opts.shellPath ?? "/bin/bash";
+      const args = [...opts.getArgs(), "--", shell, "-c", command];
+      return await new Promise((resolve, reject) => {
+        const child = spawn(opts.landrunBin, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+        let settled = false;
+        const fail = (message) => {
+          if (!settled) {
+            settled = true;
+            reject(new Error(message));
+          }
+        };
+        const done = (exitCode) => {
+          if (!settled) {
+            settled = true;
+            resolve({ exitCode });
+          }
+        };
+        child.on("error", (e) => {
+          fail(
+            e.code === "ENOENT" ? `pi-landrun: sandbox binary unavailable at ${opts.landrunBin}` : `pi-landrun: ${e.message}`
+          );
+        });
+        if (child.stdout)
+          child.stdout.on("data", (d) => {
+            stdoutTail = (stdoutTail + d.toString()).slice(-TAIL_BYTES);
+            options.onData(d);
+          });
+        if (child.stderr)
+          child.stderr.on("data", (d) => {
+            stderrTail = (stderrTail + d.toString()).slice(-TAIL_BYTES);
+            options.onData(d);
+          });
+        let timer;
+        const timeoutMs = options.timeout;
+        if (timeoutMs && timeoutMs > 0) {
+          timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+        }
+        options.signal?.addEventListener("abort", () => child.kill("SIGKILL"), { once: true });
+        child.on("close", (code, signal) => {
+          if (timer) clearTimeout(timer);
+          done(code ?? (signal ? 128 + killSignalNumber(signal) : null));
+        });
+      });
+    }
+  };
+  return Object.assign(ops, {
+    getLastTail() {
+      return { stdoutTail, stderrTail };
+    }
+  });
+}
+
+// src/landrun.ts
+var OUTSIDE_ALLOWLIST = [
+  "/dev/null",
+  "/dev/stdin",
+  "/dev/stdout",
+  "/dev/stderr",
+  "/dev/tty",
+  "/tmp",
+  "/var/tmp",
+  "/var/cache",
+  "/etc/ssl",
+  "/etc/terminfo",
+  "/etc/localtime",
+  "/etc/nsswitch.conf",
+  "/etc/resolv.conf",
+  "/etc/hosts",
+  "/etc/passwd",
+  "/etc/group",
+  "/etc/mime.types"
+];
+function isInside(root, candidate) {
+  const rel = path3.relative(root, candidate);
+  return rel === "" || !rel.startsWith("../") && rel !== ".." && !path3.isAbsolute(rel);
+}
+function expandTilde2(p) {
+  if (p === "~") return os3.homedir();
+  if (p.startsWith("~/")) return path3.join(os3.homedir(), p.slice(2));
+  return p;
+}
+function outsideReason(rawPath, cwd) {
+  let p = String(rawPath ?? "").trim().replace(/:\d+$/, "");
+  if (p === "") return null;
+  p = expandTilde2(p);
+  const resolved = path3.resolve(cwd, p);
+  if (isInside(cwd, resolved)) return null;
+  const policyDirs = ["/tmp", "/var/tmp", `${os3.homedir()}/.pi`, `${os3.homedir()}/.local`, ...OUTSIDE_ALLOWLIST];
+  for (const base of policyDirs) {
+    if (resolved === base || resolved.startsWith(base + "/")) return null;
+  }
+  return resolved;
+}
+function findLandrunBin() {
+  const candidates = [path3.join(os3.homedir(), ".pi", "agent", "bin", "landrun")];
+  for (const candidate of candidates) {
+    try {
+      fs2.accessSync(candidate, fs2.constants.X_OK);
+      return candidate;
+    } catch {
+    }
+  }
+  for (const dir of (process.env.PATH ?? "").split(":")) {
+    if (!dir) continue;
+    const candidate = path3.join(dir, "landrun");
+    try {
+      fs2.accessSync(candidate, fs2.constants.X_OK);
+      return candidate;
+    } catch {
+    }
+  }
+  return void 0;
+}
+function isGranted(p, grants) {
+  return grants.some((g) => p === g.path || p.startsWith(g.path.endsWith("/") ? g.path : g.path + "/"));
+}
+var MISSING_BIN = "/.landrun-missing";
+function piLandrun(pi) {
+  const linux = process.platform === "linux";
+  const cwd = process.cwd();
+  let cfg = {
+    enabled: true,
+    extraReadPaths: [],
+    extraWritePaths: [],
+    envIgnore: [],
+    timeout: 600,
+    warnings: []
+  };
+  let sandboxActive = linux;
+  let netAllowed = true;
+  let blockMode = false;
+  let abiInfo;
+  const grants = [];
+  const createOps = (bin2) => createLandrunOperations({ landrunBin: bin2, getArgs });
+  let bin = findLandrunBin() ?? MISSING_BIN;
+  let sandOps = createOps(bin);
+  const getArgs = () => {
+    const argv = buildLandrunArgs(cfg, cwd, grants);
+    if (!netAllowed) return argv.filter((a) => a !== "--unrestricted-network");
+    return argv;
+  };
+  const syncStatus = (ui) => {
+    let text = "pi-landrun: on";
+    if (!linux) text = "pi-landrun: n/a";
+    else if (!sandboxActive) text = "pi-landrun: YOLO (off)";
+    else if (blockMode) text = "pi-landrun: BLOCKED (no binary)";
+    else if (!netAllowed) text = "pi-landrun: on, net off";
+    ui.setStatus?.("pi-landrun", text);
+  };
+  pi.registerCommand("yolo", {
+    description: "Toggle the landrun sandbox off entirely (yolo mode)",
+    handler: async (_args, ctx) => {
+      sandboxActive = !sandboxActive;
+      ctx.ui.notify(
+        sandboxActive ? "pi-landrun: sandbox active" : "pi-landrun: YOLO \u2014 sandbox disabled (/yolo again to re-enable)",
+        "info"
+      );
+      syncStatus(ctx.ui);
+    }
+  });
+  pi.registerCommand("net", {
+    description: "Toggle network restriction inside the sandbox (/net on, /net off)",
+    handler: async (args, ctx) => {
+      const arg = args.trim().split(/\s+/)[0];
+      if (arg === "on" || arg === "off") netAllowed = arg === "on";
+      else netAllowed = !netAllowed;
+      if (!netAllowed && (!abiInfo || !abiInfo.netTight)) {
+        ctx.ui.notify("pi-landrun: network restricted \u2014 TCP denied, UDP/DNS still allowed (kernel ABI <10)", "info");
+      } else if (!netAllowed) {
+        ctx.ui.notify("pi-landrun: network restricted (TCP+UDP denied)", "info");
+      } else {
+        ctx.ui.notify("pi-landrun: network allowed", "info");
+      }
+      syncStatus(ctx.ui);
+    }
+  });
+  pi.on("session_start", async (_event, ctx) => {
+    if (process.platform !== "linux") {
+      ctx.ui.notify(`pi-landrun: unsupported on ${process.platform}, sandbox off`, "warning");
+      return;
+    }
+    cfg = await loadLandrunConfig(ctx.cwd ?? cwd);
+    for (const w of cfg.warnings) ctx.ui.notify(`pi-landrun: ${w}`, "warning");
+    if (!cfg.enabled) sandboxActive = false;
+    const found = findLandrunBin();
+    if (!found) {
+      blockMode = true;
+      ctx.ui.notify(
+        "pi-landrun: landrun binary not found \u2014 bash calls will be BLOCKED until it is available (~/.pi/agent/bin/landrun)",
+        "warning"
+      );
+    } else {
+      if (found !== bin) {
+        bin = found;
+        sandOps = createOps(bin);
+      }
+      try {
+        abiInfo = detectAbi(bin);
+      } catch (e) {
+        blockMode = true;
+        ctx.ui.notify(`pi-landrun: ${e.message}`, "warning");
+      }
+    }
+    syncStatus(ctx.ui);
+  });
+  pi.on("tool_call", async (event, ctx) => {
+    if (!linux || !sandboxActive) return void 0;
+    const tool = String(event.toolName ?? "").toLowerCase();
+    if (tool !== "read" && tool !== "write" && tool !== "edit") return void 0;
+    const target = event.input?.path;
+    const reason = outsideReason(String(target ?? ""), ctx.cwd ?? cwd);
+    if (!reason) return void 0;
+    if (!ctx.hasUI) {
+      return {
+        block: true,
+        reason: `pi-landrun: "${tool}" targets a path outside the working directory/policy (${reason}) and cannot be approved in non-interactive mode.`
+      };
+    }
+    const ok = await ctx.ui.confirm(
+      "Access outside sandbox policy",
+      `The ${tool} tool wants to access:
+${reason}
+
+Allow this call?`
+    );
+    if (!ok) return { block: true, reason: `pi-landrun: user denied ${tool} access to ${reason}` };
+    return void 0;
+  });
+  const localDef = createBashToolDefinition(cwd);
+  const unsandboxedDescription = "If true, run this command outside the sandbox. Use when you know the command requires unsandboxed access (e.g., podman, docker, buildah, nerdctl) or when retrying a command that previously failed with sandbox errors like 'Read-only file system' or 'Permission denied'. Do NOT use unsandboxed for ordinary commands.";
+  const errResult = (text) => ({
+    content: [{ type: "text", text }],
+    details: void 0,
+    isError: true
+  });
+  pi.registerTool({
+    name: "bash",
+    label: "Bash",
+    description: (localDef.description ?? "Run a shell command in the current working directory.") + "\n\nThis tool runs commands inside a Landlock sandbox by default: the working directory, /tmp, ~/.pi and ~/.local are read-write; system binaries are executable; /etc, /usr/share, /proc and /sys are readable; ANYTHING ELSE is denied \u2014 including most of $HOME. If a command fails with 'Permission denied' for a path outside this policy, call the `grant` tool with that path to ask the user, then rerun. Set `unsandboxed: true` only for container tools or retrying sandbox-related failures; the user will confirm each time.",
+    parameters: Type.Object({
+      command: Type.String(),
+      timeout: Type.Optional(Type.Number()),
+      unsandboxed: Type.Optional(Type.Boolean({ description: unsandboxedDescription, default: false }))
+    }),
+    execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+      const input = params;
+      if (input.unsandboxed === true) {
+        if (!ctx.hasUI) {
+          return errResult("pi-landrun: unsandboxed execution is blocked in non-interactive mode.");
+        }
+        const ok = await ctx.ui.confirm(
+          "Run outside sandbox",
+          `The agent wants to run this command outside the sandbox:
+
+$ ${input.command}
+
+Allow?`
+        );
+        if (!ok) {
+          return errResult("pi-landrun: user denied unsandboxed execution. Run it sandboxed instead.");
+        }
+        return await localDef.execute(toolCallId, input, signal, onUpdate, ctx);
+      }
+      if (!sandboxActive) {
+        return await localDef.execute(toolCallId, input, signal, onUpdate, ctx);
+      }
+      if (blockMode || bin === MISSING_BIN || !sandOps) {
+        return errResult(
+          "pi-landrun: sandbox is on but the landrun binary is unavailable, so this command could not be run inside OR outside the sandbox. The user must provide ~/.pi/agent/bin/landrun."
+        );
+      }
+      const sandboxedDef = createBashToolDefinition(cwd, { operations: sandOps });
+      const result = await sandboxedDef.execute(toolCallId, input, signal, onUpdate, ctx);
+      const { stdoutTail, stderrTail } = sandOps.getLastTail();
+      const output = `${stdoutTail}
+${stderrTail}`;
+      if (looksLikeSandboxDenial(null, stdoutTail, stderrTail)) {
+        const suggestions = extractPaths(output);
+        const allGranted = suggestions.length > 0 && suggestions.every((p) => isGranted(p, grants));
+        const hint = allGranted ? `[pi-landrun] path${suggestions.length > 1 ? "s" : ""} ${suggestions.join(", ")} ${suggestions.length > 1 ? "are" : "is"} already granted but still failing \u2014 likely a prefix/file mismatch; report to the user before retrying.` : buildHint(output);
+        result.content.push({ type: "text", text: hint });
+      }
+      return result;
+    }
+  });
+  pi.registerTool({
+    name: "grant",
+    label: "Grant sandbox access",
+    description: "Ask the user to grant filesystem access that the landrun sandbox denied. Pass the path that showed up in the permission-denied output. The user can allow the path itself, an ancestor prefix (whole session), or deny. After a grant, RERUN the denied command.",
+    parameters: Type.Object({
+      path: Type.String({ description: "Absolute path that was denied by the sandbox" })
+    }),
+    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+      const grantOk = (text) => ({
+        content: [{ type: "text", text }],
+        details: void 0
+      });
+      if (!ctx.hasUI) {
+        return errResult("pi-landrun: grants require interactive pi; ask the user to run pi interactively and grant access themselves.");
+      }
+      let p = expandTilde2(params.path.trim());
+      p = path3.resolve(ctx.cwd ?? cwd, p);
+      if (!fs2.existsSync(p)) {
+        return errResult(`pi-landrun: "${p}" does not exist \u2014 the path is probably wrong. Re-read the command output and grant the path that was actually denied.`);
+      }
+      const choice = await ctx.ui.select("Access outside sandbox", [
+        `Allow ${p} for this session`,
+        "Allow a prefix for this session",
+        "Deny"
+      ]);
+      if (!choice || choice === "Deny") {
+        return errResult(`pi-landrun: user denied access to ${p}. Do not ask again for it this session; find another way.`);
+      }
+      if (choice === "Allow a prefix for this session") {
+        const prefill = fs2.statSync(p).isDirectory() ? p : path3.dirname(p);
+        const entered = await ctx.ui.input("Prefix to allow (directory)", prefill);
+        if (entered === void 0 || entered.trim() === "") {
+          return errResult("pi-landrun: no prefix given \u2014 nothing granted.");
+        }
+        const prefix = path3.resolve(ctx.cwd ?? cwd, expandTilde2(entered.trim()));
+        grants.push({ kind: "prefix", path: prefix });
+        return grantOk(`pi-landrun: granted ${prefix} (and everything under it) for this session. Rerun the command now.`);
+      }
+      grants.push({ kind: "path", path: p });
+      return grantOk(`pi-landrun: granted ${p} for this session. Rerun the command now.`);
+    }
+  });
+}
+export {
+  piLandrun as default
+};

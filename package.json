@@ -13,7 +13,8 @@
   ],
   "license": "MIT",
   "scripts": {
-    "test": "node --experimental-strip-types --test \"test/*.test.ts\""
+    "test": "node --experimental-strip-types --test \"test/*.test.ts\"",
+    "bundle": "esbuild src/landrun.ts --bundle --format=esm --platform=node --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core --external:@earendil-works/pi-ai --external:typebox --outfile=dist/pi-landrun.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "*",

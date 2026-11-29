@@ -50,8 +50,13 @@ export interface LandrunOperationsOptions {
 }
 
 export function createLandrunOperations(opts: LandrunOperationsOptions): BashOperations {
-	return {
+	const TAIL_BYTES = 8192;
+	let stdoutTail = "";
+	let stderrTail = "";
+	const ops: BashOperations = {
 		async exec(command, cwd, options) {
+			stdoutTail = "";
+			stderrTail = "";
 			const shell = opts.shellPath ?? "/bin/bash";
 			const args = [...opts.getArgs(), "--", shell, "-c", command];
 			return await new Promise<{ exitCode: number | null }>((resolve, reject) => {
@@ -78,8 +83,16 @@ export function createLandrunOperations(opts: LandrunOperationsOptions): BashOpe
 					);
 				});
 
-				if (child.stdout) child.stdout.on("data", (d: Buffer) => options.onData(d));
-				if (child.stderr) child.stderr.on("data", (d: Buffer) => options.onData(d));
+				if (child.stdout)
+					child.stdout.on("data", (d: Buffer) => {
+						stdoutTail = (stdoutTail + d.toString()).slice(-TAIL_BYTES);
+						options.onData(d);
+					});
+				if (child.stderr)
+					child.stderr.on("data", (d: Buffer) => {
+						stderrTail = (stderrTail + d.toString()).slice(-TAIL_BYTES);
+						options.onData(d);
+					});
 
 				let timer: NodeJS.Timeout | undefined;
 				const timeoutMs = options.timeout;
@@ -95,4 +108,9 @@ export function createLandrunOperations(opts: LandrunOperationsOptions): BashOpe
 			});
 		},
 	};
+	return Object.assign(ops, {
+		getLastTail(): { stdoutTail: string; stderrTail: string } {
+			return { stdoutTail, stderrTail };
+		},
+	});
 }
