@@ -71,7 +71,7 @@ function buildLandrunArgs(cfg, cwd, grants = [], env = process.env) {
     rwx.push(p);
   }
   const envKeys = Object.keys(env).filter((k) => env[k] !== void 0).filter((k) => !ignore.some((re) => re.test(k))).sort();
-  const argv = ["--ignore-missing"];
+  const argv = ["--ignore-missing", "--best-effort"];
   argv.push("--unrestricted-network");
   for (const u of unix) argv.push("--unix", u);
   for (const group of [

@@ -20,6 +20,7 @@ test("minimal call emits the pinned base groups exactly once each", () => {
 		"--unrestricted-network",
 		"--unix",
 		"--add-exec",
+		"--best-effort",
 	]) {
 		assert.ok(argv.includes(flag), `expected ${flag} in [${argv.join(" ")}]`);
 		assert.equal(argv.filter((a) => a === flag).length, 1, `${flag} appears exactly once`);

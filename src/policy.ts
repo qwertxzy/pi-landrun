@@ -40,7 +40,7 @@ export function buildLandrunArgs(
 		.filter((k) => !ignore.some((re) => re.test(k)))
 		.sort();
 
-	const argv: string[] = ["--ignore-missing"];
+	const argv: string[] = ["--ignore-missing", "--best-effort"];
 	argv.push("--unrestricted-network");
 	for (const u of unix) argv.push("--unix", u);
 	for (const group of [
