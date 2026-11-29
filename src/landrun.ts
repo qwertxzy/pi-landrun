@@ -1,7 +1,7 @@
 /**
  * pi-landrun — Landlock sandbox for pi's bash tool.
  *
- * Design: ../docs/superpowers/specs/2026-05-30-landrun-bash-sandbox-design.md
+ * Design: ../docs/superpowers/specs/2026-11-29-landrun-bash-sandbox-design.md
  *
  * NOT YET IMPLEMENTED — this file is a placeholder skeleton. The
  * implementation follows the approved design doc:

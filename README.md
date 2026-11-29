@@ -42,5 +42,5 @@ vendored separately in the role, pinned by version and checksum.
 
 ## Status
 
-Design: `../docs/superpowers/specs/2026-05-30-landrun-bash-sandbox-design.md`
+Design: `../docs/superpowers/specs/2026-11-29-landrun-bash-sandbox-design.md`
 implementation in progress.

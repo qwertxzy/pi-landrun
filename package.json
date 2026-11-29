@@ -12,7 +12,16 @@
     "landrun"
   ],
   "license": "MIT",
+  "scripts": {
+    "test": "node --experimental-strip-types --test \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "esbuild": "*",
+    "typebox": "*",
+    "typescript": "^5.9.0"
+  },
   "pi": {
-    "extensions": ["./src/landrun.ts"]
+    "extensions": "./src/landrun.ts"
   }
 }
