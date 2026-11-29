@@ -19,7 +19,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
-import { loadLandrunConfig, type LoadedConfig } from "./config.ts";
+import { loadLandrunConfig, type LandrunConfig, type LoadedConfig } from "./config.ts";
 import { buildLandrunArgs, type Grant } from "./policy.ts";
 import { buildHint, extractPaths, looksLikeSandboxDenial } from "./hint.ts";
 import { createLandrunOperations, detectAbi, type AbiInfo } from "./landrunOps.ts";
@@ -48,7 +48,15 @@ function expandTilde(p: string): string {
 	return p;
 }
 
-export function fileGateReason(tool: string, rawPath: string, cwd: string): string | null {
+export function fileGateReason(
+	tool: string,
+	rawPath: string,
+	cwd: string,
+	cfg: Pick<LandrunConfig, "extraReadPaths" | "extraWritePaths"> = {
+		extraReadPaths: [],
+		extraWritePaths: [],
+	},
+): string | null {
 	let p = String(rawPath ?? "").trim().replace(/:\d+$/, "");
 	if (p === "") return null;
 	p = expandTilde(p);
@@ -56,7 +64,8 @@ export function fileGateReason(tool: string, rawPath: string, cwd: string): stri
 	if (isInside(cwd, resolved)) return null;
 	const policyDirs = ["/tmp", "/var/tmp", `${os.homedir()}/.pi`, `${os.homedir()}/.local`, ...OUTSIDE_ALLOWLIST];
 	// reads additionally skip the policy's own ro groups
-	if (tool === "read") policyDirs.push(...READ_ALLOWLIST);
+	if (tool === "read") policyDirs.push(...READ_ALLOWLIST, ...cfg.extraReadPaths);
+	else policyDirs.push(...cfg.extraWritePaths);
 	for (const base of policyDirs) {
 		if (resolved === base || resolved.startsWith(base + "/")) return null;
 	}
@@ -103,6 +112,7 @@ export default function piLandrun(pi: ExtensionAPI) {
 	let blockMode = false; // landrun unusable while sandbox on
 	let abiInfo: AbiInfo | undefined;
 	const grants: Grant[] = [];
+	const gateApproved = new Set<string>(); // `${tool}:${resolvedPath}` approved by the user this session
 
 	const getArgs = (): string[] => {
 		const argv = buildLandrunArgs(cfg, cwd, grants);
@@ -118,12 +128,12 @@ export default function piLandrun(pi: ExtensionAPI) {
 	let sandOps = createOps(bin);
 
 	const syncStatus = (ui: { setStatus?: (k: string, t: string | undefined) => void }) => {
-		let text = "pi-landrun: on";
-		if (!linux) text = "pi-landrun: n/a";
-		else if (!sandboxActive) text = "pi-landrun: YOLO (off)";
-		else if (blockMode) text = "pi-landrun: BLOCKED (no binary)";
-		else if (!netAllowed) text = "pi-landrun: on, net off";
-		ui.setStatus?.("pi-landrun", text);
+		let icon = "🔒";
+		if (!linux) icon = "n/a";
+		else if (blockMode) icon = "🚫";
+		else if (!sandboxActive) icon = "🔓";
+		else if (!netAllowed) icon = "🔒📡";
+		ui.setStatus?.("pi-landrun", `landrun: ${icon}`);
 	};
 
 	pi.registerCommand("yolo", {
@@ -193,8 +203,10 @@ export default function piLandrun(pi: ExtensionAPI) {
 		const tool = String(event.toolName ?? "").toLowerCase();
 		if (tool !== "read" && tool !== "write" && tool !== "edit") return undefined;
 		const target = (event.input as { path?: unknown } | undefined)?.path;
-		const reason = fileGateReason(tool, String(target ?? ""), ctx.cwd ?? cwd);
+		const reason = fileGateReason(tool, String(target ?? ""), ctx.cwd ?? cwd, cfg);
 		if (!reason) return undefined;
+		const cacheKey = `${tool}:${reason}`;
+		if (gateApproved.has(cacheKey) || isGranted(reason, grants)) return undefined;
 		if (!ctx.hasUI) {
 			return {
 				block: true,
@@ -206,6 +218,7 @@ export default function piLandrun(pi: ExtensionAPI) {
 			`The ${tool} tool wants to access:\n${reason}\n\nAllow this call?`,
 		);
 		if (!ok) return { block: true, reason: `pi-landrun: user denied ${tool} access to ${reason}` };
+		gateApproved.add(cacheKey);
 		return undefined;
 	});
 

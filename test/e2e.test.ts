@@ -79,3 +79,29 @@ test("extension tool layer: sandbox denies outside reads, hints, grants need UI"
 	assert.ok(commands.has("yolo"));
 	assert.ok(commands.has("net"));
 });
+
+import { fileGateReason } from "../src/landrun.ts";
+import type { LandrunConfig } from "../src/config.ts";
+
+const base: LandrunConfig = {
+	enabled: true, extraReadPaths: [], extraWritePaths: [], envIgnore: [], timeout: 600,
+};
+
+test("file gate: extraReadPaths silence the read prompt but not write", () => {
+	const cfg = { ...base, extraReadPaths: ["/srv/data"], extraWritePaths: ["/opt/cache"] };
+	const cwd = "/tmp/wk";
+	assert.equal(fileGateReason("read", "/srv/data/x", cwd, cfg), null, "read of extraReadPath allowed");
+	assert.notEqual(fileGateReason("write", "/srv/data/x", cwd, cfg), null, "write still prompts");
+	assert.equal(fileGateReason("write", "/opt/cache/x", cwd, cfg), null, "write of extraWritePath allowed");
+	assert.notEqual(fileGateReason("read", "/opt/cache/x", cwd, cfg), null, "read of write-only extraPath still prompts");
+});
+
+test("file gate: read tool skips policy ro dirs, write does not", () => {
+	const cwd = "/tmp/wk";
+	assert.equal(fileGateReason("read", "/usr/share/doc/x", cwd, base), null);
+	assert.notEqual(fileGateReason("write", "/usr/share/doc/x", cwd, base), null);
+});
+
+test("file gate: inside cwd never prompts", () => {
+	assert.equal(fileGateReason("write", "/tmp/wk/x", "/tmp/wk", base), null);
+});

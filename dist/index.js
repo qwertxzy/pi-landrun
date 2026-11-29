@@ -248,14 +248,18 @@ function expandTilde2(p) {
   if (p.startsWith("~/")) return path3.join(os3.homedir(), p.slice(2));
   return p;
 }
-function fileGateReason(tool, rawPath, cwd) {
+function fileGateReason(tool, rawPath, cwd, cfg = {
+  extraReadPaths: [],
+  extraWritePaths: []
+}) {
   let p = String(rawPath ?? "").trim().replace(/:\d+$/, "");
   if (p === "") return null;
   p = expandTilde2(p);
   const resolved = path3.resolve(cwd, p);
   if (isInside(cwd, resolved)) return null;
   const policyDirs = ["/tmp", "/var/tmp", `${os3.homedir()}/.pi`, `${os3.homedir()}/.local`, ...OUTSIDE_ALLOWLIST];
-  if (tool === "read") policyDirs.push(...READ_ALLOWLIST);
+  if (tool === "read") policyDirs.push(...READ_ALLOWLIST, ...cfg.extraReadPaths);
+  else policyDirs.push(...cfg.extraWritePaths);
   for (const base of policyDirs) {
     if (resolved === base || resolved.startsWith(base + "/")) return null;
   }
@@ -301,6 +305,7 @@ function piLandrun(pi) {
   let blockMode = false;
   let abiInfo;
   const grants = [];
+  const gateApproved = /* @__PURE__ */ new Set();
   const getArgs = () => {
     const argv = buildLandrunArgs(cfg, cwd, grants);
     if (!netAllowed) return argv.filter((a) => a !== "--unrestricted-network");
@@ -310,12 +315,12 @@ function piLandrun(pi) {
   let bin = findLandrunBin() ?? MISSING_BIN;
   let sandOps = createOps(bin);
   const syncStatus = (ui) => {
-    let text = "pi-landrun: on";
-    if (!linux) text = "pi-landrun: n/a";
-    else if (!sandboxActive) text = "pi-landrun: YOLO (off)";
-    else if (blockMode) text = "pi-landrun: BLOCKED (no binary)";
-    else if (!netAllowed) text = "pi-landrun: on, net off";
-    ui.setStatus?.("pi-landrun", text);
+    let icon = "\u{1F512}";
+    if (!linux) icon = "n/a";
+    else if (blockMode) icon = "\u{1F6AB}";
+    else if (!sandboxActive) icon = "\u{1F513}";
+    else if (!netAllowed) icon = "\u{1F512}\u{1F4E1}";
+    ui.setStatus?.("pi-landrun", `landrun: ${icon}`);
   };
   pi.registerCommand("yolo", {
     description: "Toggle the landrun sandbox off entirely (yolo mode)",
@@ -378,8 +383,10 @@ function piLandrun(pi) {
     const tool = String(event.toolName ?? "").toLowerCase();
     if (tool !== "read" && tool !== "write" && tool !== "edit") return void 0;
     const target = event.input?.path;
-    const reason = fileGateReason(tool, String(target ?? ""), ctx.cwd ?? cwd);
+    const reason = fileGateReason(tool, String(target ?? ""), ctx.cwd ?? cwd, cfg);
     if (!reason) return void 0;
+    const cacheKey = `${tool}:${reason}`;
+    if (gateApproved.has(cacheKey) || isGranted(reason, grants)) return void 0;
     if (!ctx.hasUI) {
       return {
         block: true,
@@ -394,6 +401,7 @@ ${reason}
 Allow this call?`
     );
     if (!ok) return { block: true, reason: `pi-landrun: user denied ${tool} access to ${reason}` };
+    gateApproved.add(cacheKey);
     return void 0;
   });
   const localDef = createBashToolDefinition(cwd);
