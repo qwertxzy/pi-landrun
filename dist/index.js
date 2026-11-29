@@ -316,11 +316,23 @@ function piLandrun(pi) {
   let sandOps = createOps(bin);
   const syncStatus = (ui) => {
     let icon = "\u{1F512}";
-    if (!linux) icon = "n/a";
-    else if (blockMode) icon = "\u{1F6AB}";
-    else if (!sandboxActive) icon = "\u{1F513}";
-    else if (!netAllowed) icon = "\u{1F512}\u{1F4E1}";
-    ui.setStatus?.("pi-landrun", `landrun: ${icon}`);
+    let color = "success";
+    if (!linux) {
+      icon = "n/a";
+      color = "muted";
+    } else if (blockMode) {
+      icon = "\u{1F6AB} blocked";
+      color = "error";
+    } else if (!sandboxActive) {
+      icon = "\u{1F513} yolo";
+      color = "error";
+    } else if (!netAllowed) {
+      icon = "\u{1F512}\u{1F4E1}";
+      color = "warning";
+    }
+    const text = `landrun: ${icon}`;
+    const colored = ui.theme?.fg?.(color, text) ?? text;
+    ui.setStatus?.("pi-landrun", colored);
   };
   pi.registerCommand("yolo", {
     description: "Toggle the landrun sandbox off entirely (yolo mode)",

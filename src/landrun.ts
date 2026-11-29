@@ -127,13 +127,28 @@ export default function piLandrun(pi: ExtensionAPI) {
 	let bin = findLandrunBin() ?? MISSING_BIN;
 	let sandOps = createOps(bin);
 
-	const syncStatus = (ui: { setStatus?: (k: string, t: string | undefined) => void }) => {
+	const syncStatus = (ui: {
+		setStatus?: (k: string, t: string | undefined) => void;
+		theme?: { fg?: (name: string, text: string) => string };
+	}) => {
 		let icon = "🔒";
-		if (!linux) icon = "n/a";
-		else if (blockMode) icon = "🚫";
-		else if (!sandboxActive) icon = "🔓";
-		else if (!netAllowed) icon = "🔒📡";
-		ui.setStatus?.("pi-landrun", `landrun: ${icon}`);
+		let color = "success";
+		if (!linux) {
+			icon = "n/a";
+			color = "muted";
+		} else if (blockMode) {
+			icon = "🚫 blocked";
+			color = "error";
+		} else if (!sandboxActive) {
+			icon = "🔓 yolo";
+			color = "error";
+		} else if (!netAllowed) {
+			icon = "🔒📡";
+			color = "warning";
+		}
+		const text = `landrun: ${icon}`;
+		const colored = ui.theme?.fg?.(color, text) ?? text;
+		ui.setStatus?.("pi-landrun", colored);
 	};
 
 	pi.registerCommand("yolo", {
