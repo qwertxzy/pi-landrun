@@ -290,14 +290,14 @@ function piLandrun(pi) {
   let blockMode = false;
   let abiInfo;
   const grants = [];
-  const createOps = (bin2) => createLandrunOperations({ landrunBin: bin2, getArgs });
-  let bin = findLandrunBin() ?? MISSING_BIN;
-  let sandOps = createOps(bin);
   const getArgs = () => {
     const argv = buildLandrunArgs(cfg, cwd, grants);
     if (!netAllowed) return argv.filter((a) => a !== "--unrestricted-network");
     return argv;
   };
+  const createOps = (bin2) => createLandrunOperations({ landrunBin: bin2, getArgs });
+  let bin = findLandrunBin() ?? MISSING_BIN;
+  let sandOps = createOps(bin);
   const syncStatus = (ui) => {
     let text = "pi-landrun: on";
     if (!linux) text = "pi-landrun: n/a";
