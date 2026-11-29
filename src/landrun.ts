@@ -98,18 +98,18 @@ export default function piLandrun(pi: ExtensionAPI) {
 	let abiInfo: AbiInfo | undefined;
 	const grants: Grant[] = [];
 
+	const getArgs = (): string[] => {
+		const argv = buildLandrunArgs(cfg, cwd, grants);
+		if (!netAllowed) return argv.filter((a) => a !== "--unrestricted-network");
+		return argv;
+	};
+
 	const createOps = (bin: string) =>
 		createLandrunOperations({ landrunBin: bin, getArgs }) as ReturnType<typeof createLandrunOperations> & {
 			getLastTail(): { stdoutTail: string; stderrTail: string };
 		};
 	let bin = findLandrunBin() ?? MISSING_BIN;
 	let sandOps = createOps(bin);
-
-	const getArgs = (): string[] => {
-		const argv = buildLandrunArgs(cfg, cwd, grants);
-		if (!netAllowed) return argv.filter((a) => a !== "--unrestricted-network");
-		return argv;
-	};
 
 	const syncStatus = (ui: { setStatus?: (k: string, t: string | undefined) => void }) => {
 		let text = "pi-landrun: on";
