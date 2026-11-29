@@ -28,9 +28,13 @@ import { createLandrunOperations, detectAbi, type AbiInfo } from "./landrunOps.t
 // (ported from the retired workspace-guard).
 const OUTSIDE_ALLOWLIST = [
 	"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty",
+];
+
+// The sandbox READS these (policy ro/rox groups) — the read tool needs no prompt for them.
+const READ_ALLOWLIST = [
 	"/tmp", "/var/tmp", "/var/cache",
-	"/etc/ssl", "/etc/terminfo", "/etc/localtime", "/etc/nsswitch.conf",
-	"/etc/resolv.conf", "/etc/hosts", "/etc/passwd", "/etc/group", "/etc/mime.types",
+	"/etc", "/usr/share", "/proc", "/sys",
+	"/usr", "/bin", "/sbin", "/lib", "/lib64",
 ];
 
 function isInside(root: string, candidate: string): boolean {
@@ -44,13 +48,15 @@ function expandTilde(p: string): string {
 	return p;
 }
 
-function outsideReason(rawPath: string, cwd: string): string | null {
+export function fileGateReason(tool: string, rawPath: string, cwd: string): string | null {
 	let p = String(rawPath ?? "").trim().replace(/:\d+$/, "");
 	if (p === "") return null;
 	p = expandTilde(p);
 	const resolved = path.resolve(cwd, p);
 	if (isInside(cwd, resolved)) return null;
 	const policyDirs = ["/tmp", "/var/tmp", `${os.homedir()}/.pi`, `${os.homedir()}/.local`, ...OUTSIDE_ALLOWLIST];
+	// reads additionally skip the policy's own ro groups
+	if (tool === "read") policyDirs.push(...READ_ALLOWLIST);
 	for (const base of policyDirs) {
 		if (resolved === base || resolved.startsWith(base + "/")) return null;
 	}
@@ -187,7 +193,7 @@ export default function piLandrun(pi: ExtensionAPI) {
 		const tool = String(event.toolName ?? "").toLowerCase();
 		if (tool !== "read" && tool !== "write" && tool !== "edit") return undefined;
 		const target = (event.input as { path?: unknown } | undefined)?.path;
-		const reason = outsideReason(String(target ?? ""), ctx.cwd ?? cwd);
+		const reason = fileGateReason(tool, String(target ?? ""), ctx.cwd ?? cwd);
 		if (!reason) return undefined;
 		if (!ctx.hasUI) {
 			return {

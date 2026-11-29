@@ -62,3 +62,20 @@ test("exec runs a simple command through landrun (integration; skips without spi
 	assert.equal(r.exitCode, 0);
 	assert.ok(Buffer.concat(chunks).toString().includes("hello-landrun"));
 });
+
+test("concurrent execs are serialized (shared output tail stays per-call)", { skip: !fs.existsSync(SPIKE_BIN) }, async () => {
+	const ops = createLandrunOperations({
+		landrunBin: SPIKE_BIN,
+		getArgs: () => ["--ignore-missing", "--unrestricted-network", "--rox", "/usr,/bin", "--rwx", os.tmpdir()],
+	});
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "landrun-mutex-"));
+	const t0 = Date.now();
+	const mk = (n: number) =>
+		ops.exec(`sleep 0.25 && touch ${dir}/marker-${n}`, os.tmpdir(), { onData: () => {} });
+	const results = await Promise.all([mk(1), mk(2), mk(3)]);
+	const elapsed = Date.now() - t0;
+	assert.ok(results.every((r) => r.exitCode === 0));
+	// 3 × 0.25s sleeps strictly serialized ⇒ well over 0.5s total
+	assert.ok(elapsed >= 500, `expected serialization, ${elapsed}ms elapsed`);
+	assert.ok(fs.existsSync(`${dir}/marker-3`));
+});

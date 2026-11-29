@@ -153,55 +153,63 @@ function createLandrunOperations(opts) {
   const TAIL_BYTES = 8192;
   let stdoutTail = "";
   let stderrTail = "";
+  let chain = Promise.resolve();
   const ops = {
     async exec(command, cwd, options) {
-      stdoutTail = "";
-      stderrTail = "";
-      const shell = opts.shellPath ?? "/bin/bash";
-      const args = [...opts.getArgs(), "--", shell, "-c", command];
-      return await new Promise((resolve, reject) => {
-        const child = spawn(opts.landrunBin, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
-        let settled = false;
-        const fail = (message) => {
-          if (!settled) {
-            settled = true;
-            reject(new Error(message));
-          }
-        };
-        const done = (exitCode) => {
-          if (!settled) {
-            settled = true;
-            resolve({ exitCode });
-          }
-        };
-        child.on("error", (e) => {
-          fail(
-            e.code === "ENOENT" ? `pi-landrun: sandbox binary unavailable at ${opts.landrunBin}` : `pi-landrun: ${e.message}`
-          );
-        });
-        if (child.stdout)
-          child.stdout.on("data", (d) => {
-            stdoutTail = (stdoutTail + d.toString()).slice(-TAIL_BYTES);
-            options.onData(d);
-          });
-        if (child.stderr)
-          child.stderr.on("data", (d) => {
-            stderrTail = (stderrTail + d.toString()).slice(-TAIL_BYTES);
-            options.onData(d);
-          });
-        let timer;
-        const timeoutMs = options.timeout;
-        if (timeoutMs && timeoutMs > 0) {
-          timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-        }
-        options.signal?.addEventListener("abort", () => child.kill("SIGKILL"), { once: true });
-        child.on("close", (code, signal) => {
-          if (timer) clearTimeout(timer);
-          done(code ?? (signal ? 128 + killSignalNumber(signal) : null));
-        });
+      const run = () => execOnce(command, cwd, options);
+      const result = chain.then(run, run);
+      chain = result.catch(() => {
       });
+      return result;
     }
   };
+  async function execOnce(command, cwd, options) {
+    stdoutTail = "";
+    stderrTail = "";
+    const shell = opts.shellPath ?? "/bin/bash";
+    const args = [...opts.getArgs(), "--", shell, "-c", command];
+    return await new Promise((resolve, reject) => {
+      const child = spawn(opts.landrunBin, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      let settled = false;
+      const fail = (message) => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(message));
+        }
+      };
+      const done = (exitCode) => {
+        if (!settled) {
+          settled = true;
+          resolve({ exitCode });
+        }
+      };
+      child.on("error", (e) => {
+        fail(
+          e.code === "ENOENT" ? `pi-landrun: sandbox binary unavailable at ${opts.landrunBin}` : `pi-landrun: ${e.message}`
+        );
+      });
+      if (child.stdout)
+        child.stdout.on("data", (d) => {
+          stdoutTail = (stdoutTail + d.toString()).slice(-TAIL_BYTES);
+          options.onData(d);
+        });
+      if (child.stderr)
+        child.stderr.on("data", (d) => {
+          stderrTail = (stderrTail + d.toString()).slice(-TAIL_BYTES);
+          options.onData(d);
+        });
+      let timer;
+      const timeoutMs = options.timeout;
+      if (timeoutMs && timeoutMs > 0) {
+        timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+      }
+      options.signal?.addEventListener("abort", () => child.kill("SIGKILL"), { once: true });
+      child.on("close", (code, signal) => {
+        if (timer) clearTimeout(timer);
+        done(code ?? (signal ? 128 + killSignalNumber(signal) : null));
+      });
+    });
+  }
   return Object.assign(ops, {
     getLastTail() {
       return { stdoutTail, stderrTail };
@@ -215,19 +223,21 @@ var OUTSIDE_ALLOWLIST = [
   "/dev/stdin",
   "/dev/stdout",
   "/dev/stderr",
-  "/dev/tty",
+  "/dev/tty"
+];
+var READ_ALLOWLIST = [
   "/tmp",
   "/var/tmp",
   "/var/cache",
-  "/etc/ssl",
-  "/etc/terminfo",
-  "/etc/localtime",
-  "/etc/nsswitch.conf",
-  "/etc/resolv.conf",
-  "/etc/hosts",
-  "/etc/passwd",
-  "/etc/group",
-  "/etc/mime.types"
+  "/etc",
+  "/usr/share",
+  "/proc",
+  "/sys",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib64"
 ];
 function isInside(root, candidate) {
   const rel = path3.relative(root, candidate);
@@ -238,13 +248,14 @@ function expandTilde2(p) {
   if (p.startsWith("~/")) return path3.join(os3.homedir(), p.slice(2));
   return p;
 }
-function outsideReason(rawPath, cwd) {
+function fileGateReason(tool, rawPath, cwd) {
   let p = String(rawPath ?? "").trim().replace(/:\d+$/, "");
   if (p === "") return null;
   p = expandTilde2(p);
   const resolved = path3.resolve(cwd, p);
   if (isInside(cwd, resolved)) return null;
   const policyDirs = ["/tmp", "/var/tmp", `${os3.homedir()}/.pi`, `${os3.homedir()}/.local`, ...OUTSIDE_ALLOWLIST];
+  if (tool === "read") policyDirs.push(...READ_ALLOWLIST);
   for (const base of policyDirs) {
     if (resolved === base || resolved.startsWith(base + "/")) return null;
   }
@@ -367,7 +378,7 @@ function piLandrun(pi) {
     const tool = String(event.toolName ?? "").toLowerCase();
     if (tool !== "read" && tool !== "write" && tool !== "edit") return void 0;
     const target = event.input?.path;
-    const reason = outsideReason(String(target ?? ""), ctx.cwd ?? cwd);
+    const reason = fileGateReason(tool, String(target ?? ""), ctx.cwd ?? cwd);
     if (!reason) return void 0;
     if (!ctx.hasUI) {
       return {
@@ -486,5 +497,6 @@ ${stderrTail}`;
   });
 }
 export {
-  piLandrun as default
+  piLandrun as default,
+  fileGateReason
 };

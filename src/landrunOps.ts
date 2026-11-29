@@ -53,8 +53,19 @@ export function createLandrunOperations(opts: LandrunOperationsOptions): BashOpe
 	const TAIL_BYTES = 8192;
 	let stdoutTail = "";
 	let stderrTail = "";
+	// Landlock tails are per-call state; pi executes bash tools in parallel,
+	// so sandboxed executions run serialized to keep the tail matched to
+	// the call being post-processed.
+	let chain: Promise<unknown> = Promise.resolve();
 	const ops: BashOperations = {
 		async exec(command, cwd, options) {
+			const run = () => execOnce(command, cwd, options);
+			const result = chain.then(run, run);
+			chain = result.catch(() => {});
+			return result;
+		},
+	};
+	async function execOnce(command: string, cwd: string, options: Parameters<BashOperations["exec"]>[2]) {
 			stdoutTail = "";
 			stderrTail = "";
 			const shell = opts.shellPath ?? "/bin/bash";
@@ -101,13 +112,12 @@ export function createLandrunOperations(opts: LandrunOperationsOptions): BashOpe
 				}
 				options.signal?.addEventListener("abort", () => child.kill("SIGKILL"), { once: true });
 
-				child.on("close", (code, signal) => {
-					if (timer) clearTimeout(timer);
-					done(code ?? (signal ? 128 + killSignalNumber(signal) : null));
+					child.on("close", (code, signal) => {
+						if (timer) clearTimeout(timer);
+						done(code ?? (signal ? 128 + killSignalNumber(signal) : null));
+					});
 				});
-			});
-		},
-	};
+	}
 	return Object.assign(ops, {
 		getLastTail(): { stdoutTail: string; stderrTail: string } {
 			return { stdoutTail, stderrTail };
