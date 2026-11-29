@@ -72,6 +72,31 @@ export function fileGateReason(
 	return resolved;
 }
 
+/**
+ * The shared access dialog: allow the path (default, Enter), allow an
+ * editable prefix (whole session), or deny. Returns an AccessEntry owned by
+ * tool, or undefined on deny/abort.
+ */
+async function askAccessDialog(
+	ui: { select(title: string, options: string[]): Promise<string | undefined>; input(title: string, placeholder?: string): Promise<string | undefined> },
+	basePath: string,
+	ownerTool: string,
+): Promise<AccessEntry | undefined> {
+	const choice = await ui.select("Access outside sandbox", [
+		`Allow ${basePath} for this session`,
+		"Allow a prefix for this session",
+		"Deny",
+	]);
+	if (!choice || choice === "Deny") return undefined;
+	if (choice === "Allow a prefix for this session") {
+		const prefill = fs.statSync(basePath).isDirectory() ? basePath : path.dirname(basePath);
+		const entered = await ui.input("Prefix to allow (directory)", prefill);
+		if (entered === undefined || entered.trim() === "") return undefined;
+		return { tool: ownerTool, kind: "prefix", path: path.resolve(expandTilde(entered.trim())) };
+	}
+	return { tool: ownerTool, kind: "path", path: basePath };
+}
+
 function findLandrunBin(): string | undefined {
 	const candidates = [path.join(os.homedir(), ".pi", "agent", "bin", "landrun")];
 	for (const candidate of candidates) {
@@ -95,8 +120,16 @@ function findLandrunBin(): string | undefined {
 	return undefined;
 }
 
-function isGranted(p: string, grants: readonly Grant[]): boolean {
-	return grants.some((g) => p === g.path || p.startsWith(g.path.endsWith("/") ? g.path : g.path + "/"));
+export type AccessEntry = { tool: string; kind: "path" | "prefix"; path: string };
+
+/** True when the entry list covers the resolved path for this tool. */
+export function isCovered(entries: readonly AccessEntry[], tool: string, resolved: string): boolean {
+	return entries.some(
+		(e) =>
+			e.tool === tool &&
+			(resolved === e.path ||
+				(e.kind === "prefix" && resolved.startsWith(e.path.endsWith("/") ? e.path : e.path + "/"))),
+	);
 }
 
 const MISSING_BIN = "/.landrun-missing";
@@ -111,8 +144,8 @@ export default function piLandrun(pi: ExtensionAPI) {
 	let netAllowed = true;
 	let blockMode = false; // landrun unusable while sandbox on
 	let abiInfo: AbiInfo | undefined;
-	const grants: Grant[] = [];
-	const gateApproved = new Set<string>(); // `${tool}:${resolvedPath}` approved by the user this session
+	const grants: AccessEntry[] = []; // sandbox ruleset entries (tool "bash")
+	const gateApproved: AccessEntry[] = []; // file-tool gate approvals, tool-scoped
 
 	const getArgs = (): string[] => {
 		const argv = buildLandrunArgs(cfg, cwd, grants);
@@ -220,20 +253,17 @@ export default function piLandrun(pi: ExtensionAPI) {
 		const target = (event.input as { path?: unknown } | undefined)?.path;
 		const reason = fileGateReason(tool, String(target ?? ""), ctx.cwd ?? cwd, cfg);
 		if (!reason) return undefined;
-		const cacheKey = `${tool}:${reason}`;
-		if (gateApproved.has(cacheKey) || isGranted(reason, grants)) return undefined;
+		if (isCovered(gateApproved, tool, reason) || isCovered(grants, tool, reason)) return undefined;
 		if (!ctx.hasUI) {
 			return {
 				block: true,
 				reason: `pi-landrun: "${tool}" targets a path outside the working directory/policy (${reason}) and cannot be approved in non-interactive mode.`,
 			};
 		}
-		const ok = await ctx.ui.confirm(
-			"Access outside sandbox policy",
-			`The ${tool} tool wants to access:\n${reason}\n\nAllow this call?`,
-		);
-		if (!ok) return { block: true, reason: `pi-landrun: user denied ${tool} access to ${reason}` };
-		gateApproved.add(cacheKey);
+		const entry = await askAccessDialog(ctx.ui, reason, tool);
+		if (!entry) return { block: true, reason: `pi-landrun: user denied ${tool} access to ${reason}` };
+		if (entry.path !== entry.path) {}
+		gateApproved.push(entry);
 		return undefined;
 	});
 
@@ -302,7 +332,7 @@ export default function piLandrun(pi: ExtensionAPI) {
 			const output = `${stdoutTail}\n${stderrTail}`;
 			if (looksLikeSandboxDenial(null, stdoutTail, stderrTail)) {
 				const suggestions = extractPaths(output);
-				const allGranted = suggestions.length > 0 && suggestions.every((p) => isGranted(p, grants));
+				const allGranted = suggestions.length > 0 && suggestions.every((p) => isCovered(grants, "bash", p));
 				const hint = allGranted
 					? `[pi-landrun] path${suggestions.length > 1 ? "s" : ""} ${suggestions.join(", ")} ${
 							suggestions.length > 1 ? "are" : "is"
@@ -338,26 +368,14 @@ export default function piLandrun(pi: ExtensionAPI) {
 			if (!fs.existsSync(p)) {
 				return errResult(`pi-landrun: "${p}" does not exist — the path is probably wrong. Re-read the command output and grant the path that was actually denied.`);
 			}
-			const choice = await ctx.ui.select("Access outside sandbox", [
-				`Allow ${p} for this session`,
-				"Allow a prefix for this session",
-				"Deny",
-			]);
-			if (!choice || choice === "Deny") {
+			const entry = await askAccessDialog(ctx.ui, p, "bash");
+			if (!entry) {
 				return errResult(`pi-landrun: user denied access to ${p}. Do not ask again for it this session; find another way.`);
 			}
-			if (choice === "Allow a prefix for this session") {
-				const prefill = fs.statSync(p).isDirectory() ? p : path.dirname(p);
-				const entered = await ctx.ui.input("Prefix to allow (directory)", prefill);
-				if (entered === undefined || entered.trim() === "") {
-					return errResult("pi-landrun: no prefix given — nothing granted.");
-				}
-				const prefix = path.resolve(ctx.cwd ?? cwd, expandTilde(entered.trim()));
-				grants.push({ kind: "prefix", path: prefix });
-				return grantOk(`pi-landrun: granted ${prefix} (and everything under it) for this session. Rerun the command now.`);
-			}
-			grants.push({ kind: "path", path: p });
-			return grantOk(`pi-landrun: granted ${p} for this session. Rerun the command now.`);
+			grants.push(entry);
+			return grantOk(
+				`pi-landrun: granted ${entry.path}${entry.kind === "prefix" ? " (and everything under it)" : ""} for this session. Rerun the command now.`,
+			);
 		},
 	});
 }

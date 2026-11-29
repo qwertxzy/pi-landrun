@@ -105,3 +105,24 @@ test("file gate: read tool skips policy ro dirs, write does not", () => {
 test("file gate: inside cwd never prompts", () => {
 	assert.equal(fileGateReason("write", "/tmp/wk/x", "/tmp/wk", base), null);
 });
+
+import { isCovered, type AccessEntry } from "../src/landrun.ts";
+
+test("isCovered: entry tool scoping — read approvals don't leak to write", () => {
+	const entries: AccessEntry[] = [{ tool: "read", kind: "prefix", path: "/home/leopu" }];
+	assert.equal(isCovered(entries, "read", "/home/leopu/fedora-update.sh"), true);
+	assert.equal(isCovered(entries, "write", "/home/leopu/fedora-update.sh"), false);
+});
+
+test("isCovered: exact path entry covers only itself", () => {
+	const entries: AccessEntry[] = [{ tool: "bash", kind: "path", path: "/opt/x/file" }];
+	assert.equal(isCovered(entries, "bash", "/opt/x/file"), true);
+	assert.equal(isCovered(entries, "bash", "/opt/x/file2"), false);
+	assert.equal(isCovered(entries, "bash", "/opt/x/file/child"), false, "path grants are not prefixes");
+});
+
+test("isCovered: prefix covers descendants, grants apply to bash tool", () => {
+	const entries: AccessEntry[] = [{ tool: "bash", kind: "prefix", path: "/opt/x" }];
+	assert.equal(isCovered(entries, "bash", "/opt/x/sub/deep"), true);
+	assert.equal(isCovered(entries, "bash", "/opt/other"), false);
+});

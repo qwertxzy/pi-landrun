@@ -265,6 +265,21 @@ function fileGateReason(tool, rawPath, cwd, cfg = {
   }
   return resolved;
 }
+async function askAccessDialog(ui, basePath, ownerTool) {
+  const choice = await ui.select("Access outside sandbox", [
+    `Allow ${basePath} for this session`,
+    "Allow a prefix for this session",
+    "Deny"
+  ]);
+  if (!choice || choice === "Deny") return void 0;
+  if (choice === "Allow a prefix for this session") {
+    const prefill = fs2.statSync(basePath).isDirectory() ? basePath : path3.dirname(basePath);
+    const entered = await ui.input("Prefix to allow (directory)", prefill);
+    if (entered === void 0 || entered.trim() === "") return void 0;
+    return { tool: ownerTool, kind: "prefix", path: path3.resolve(expandTilde2(entered.trim())) };
+  }
+  return { tool: ownerTool, kind: "path", path: basePath };
+}
 function findLandrunBin() {
   const candidates = [path3.join(os3.homedir(), ".pi", "agent", "bin", "landrun")];
   for (const candidate of candidates) {
@@ -285,8 +300,10 @@ function findLandrunBin() {
   }
   return void 0;
 }
-function isGranted(p, grants) {
-  return grants.some((g) => p === g.path || p.startsWith(g.path.endsWith("/") ? g.path : g.path + "/"));
+function isCovered(entries, tool, resolved) {
+  return entries.some(
+    (e) => e.tool === tool && (resolved === e.path || e.kind === "prefix" && resolved.startsWith(e.path.endsWith("/") ? e.path : e.path + "/"))
+  );
 }
 var MISSING_BIN = "/.landrun-missing";
 function piLandrun(pi) {
@@ -305,7 +322,7 @@ function piLandrun(pi) {
   let blockMode = false;
   let abiInfo;
   const grants = [];
-  const gateApproved = /* @__PURE__ */ new Set();
+  const gateApproved = [];
   const getArgs = () => {
     const argv = buildLandrunArgs(cfg, cwd, grants);
     if (!netAllowed) return argv.filter((a) => a !== "--unrestricted-network");
@@ -397,23 +414,18 @@ function piLandrun(pi) {
     const target = event.input?.path;
     const reason = fileGateReason(tool, String(target ?? ""), ctx.cwd ?? cwd, cfg);
     if (!reason) return void 0;
-    const cacheKey = `${tool}:${reason}`;
-    if (gateApproved.has(cacheKey) || isGranted(reason, grants)) return void 0;
+    if (isCovered(gateApproved, tool, reason) || isCovered(grants, tool, reason)) return void 0;
     if (!ctx.hasUI) {
       return {
         block: true,
         reason: `pi-landrun: "${tool}" targets a path outside the working directory/policy (${reason}) and cannot be approved in non-interactive mode.`
       };
     }
-    const ok = await ctx.ui.confirm(
-      "Access outside sandbox policy",
-      `The ${tool} tool wants to access:
-${reason}
-
-Allow this call?`
-    );
-    if (!ok) return { block: true, reason: `pi-landrun: user denied ${tool} access to ${reason}` };
-    gateApproved.add(cacheKey);
+    const entry = await askAccessDialog(ctx.ui, reason, tool);
+    if (!entry) return { block: true, reason: `pi-landrun: user denied ${tool} access to ${reason}` };
+    if (entry.path !== entry.path) {
+    }
+    gateApproved.push(entry);
     return void 0;
   });
   const localDef = createBashToolDefinition(cwd);
@@ -466,7 +478,7 @@ Allow?`
 ${stderrTail}`;
       if (looksLikeSandboxDenial(null, stdoutTail, stderrTail)) {
         const suggestions = extractPaths(output);
-        const allGranted = suggestions.length > 0 && suggestions.every((p) => isGranted(p, grants));
+        const allGranted = suggestions.length > 0 && suggestions.every((p) => isCovered(grants, "bash", p));
         const hint = allGranted ? `[pi-landrun] path${suggestions.length > 1 ? "s" : ""} ${suggestions.join(", ")} ${suggestions.length > 1 ? "are" : "is"} already granted but still failing \u2014 likely a prefix/file mismatch; report to the user before retrying.` : buildHint(output);
         result.content.push({ type: "text", text: hint });
       }
@@ -493,30 +505,19 @@ ${stderrTail}`;
       if (!fs2.existsSync(p)) {
         return errResult(`pi-landrun: "${p}" does not exist \u2014 the path is probably wrong. Re-read the command output and grant the path that was actually denied.`);
       }
-      const choice = await ctx.ui.select("Access outside sandbox", [
-        `Allow ${p} for this session`,
-        "Allow a prefix for this session",
-        "Deny"
-      ]);
-      if (!choice || choice === "Deny") {
+      const entry = await askAccessDialog(ctx.ui, p, "bash");
+      if (!entry) {
         return errResult(`pi-landrun: user denied access to ${p}. Do not ask again for it this session; find another way.`);
       }
-      if (choice === "Allow a prefix for this session") {
-        const prefill = fs2.statSync(p).isDirectory() ? p : path3.dirname(p);
-        const entered = await ctx.ui.input("Prefix to allow (directory)", prefill);
-        if (entered === void 0 || entered.trim() === "") {
-          return errResult("pi-landrun: no prefix given \u2014 nothing granted.");
-        }
-        const prefix = path3.resolve(ctx.cwd ?? cwd, expandTilde2(entered.trim()));
-        grants.push({ kind: "prefix", path: prefix });
-        return grantOk(`pi-landrun: granted ${prefix} (and everything under it) for this session. Rerun the command now.`);
-      }
-      grants.push({ kind: "path", path: p });
-      return grantOk(`pi-landrun: granted ${p} for this session. Rerun the command now.`);
+      grants.push(entry);
+      return grantOk(
+        `pi-landrun: granted ${entry.path}${entry.kind === "prefix" ? " (and everything under it)" : ""} for this session. Rerun the command now.`
+      );
     }
   });
 }
 export {
   piLandrun as default,
-  fileGateReason
+  fileGateReason,
+  isCovered
 };
