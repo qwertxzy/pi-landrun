@@ -1,7 +1,7 @@
 // src/landrun.ts
-import fs2 from "node:fs";
-import os3 from "node:os";
-import path3 from "node:path";
+import fs3 from "node:fs";
+import os5 from "node:os";
+import path4 from "node:path";
 import { Type } from "typebox";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 
@@ -57,28 +57,38 @@ async function loadLandrunConfig(cwd) {
 // src/policy.ts
 import os2 from "node:os";
 import path2 from "node:path";
-function buildLandrunArgs(cfg, cwd, grants = [], env = process.env) {
+function policyDirGroups(cfg, cwd, env = process.env) {
   const home = env.HOME && env.HOME !== "" ? env.HOME : os2.homedir();
   const ignore = cfg.envIgnore.map((re) => new RegExp(re));
-  const rwx = [cwd, "/tmp", "/var/tmp", `${home}/.pi`, `${home}/.local`, ...cfg.extraWritePaths];
-  const ro = ["/etc", "/usr/share", "/proc", "/sys", `${home}/.pi`, `${home}/.local`, ...cfg.extraReadPaths];
-  const rw = ["/dev/null", "/dev/shm"];
-  const rox = ["/usr", "/bin", "/sbin", "/lib", "/lib64"];
+  return {
+    rwx: [cwd, "/tmp", "/var/tmp", `${home}/.pi`, `${home}/.local`, ...cfg.extraWritePaths],
+    ro: ["/etc", "/usr/share", "/proc", "/sys", `${home}/.pi`, `${home}/.local`, ...cfg.extraReadPaths],
+    rw: ["/dev/null", "/dev/shm"],
+    rox: ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
+  };
+}
+function envIgnoreRegexp(cfg) {
+  return cfg.envIgnore.map((re) => new RegExp(re));
+}
+function buildLandrunArgs(cfg, cwd, grants = [], env = process.env) {
+  const ignore = envIgnoreRegexp(cfg);
+  const groups = policyDirGroups(cfg, cwd, env);
   const unix = ["/run/systemd/resolve"];
+  const g = [...groups.rwx];
   for (const grant of grants) {
     const p = path2.resolve(grant.path);
     if (p.startsWith("/dev/") || p.startsWith("/proc/") || p.startsWith("/sys/")) continue;
-    rwx.push(p);
+    g.push(p);
   }
   const envKeys = Object.keys(env).filter((k) => env[k] !== void 0).filter((k) => !ignore.some((re) => re.test(k))).sort();
   const argv = ["--ignore-missing", "--best-effort"];
   argv.push("--unrestricted-network");
   for (const u of unix) argv.push("--unix", u);
   for (const group of [
-    ["--rwx", rwx],
-    ["--ro", ro],
-    ["--rw", rw],
-    ["--rox", rox]
+    ["--rwx", g],
+    ["--ro", groups.ro],
+    ["--rw", groups.rw],
+    ["--rox", groups.rox]
   ]) {
     if (group[1].length > 0) argv.push(group[0], group[1].join(","));
   }
@@ -217,6 +227,97 @@ function createLandrunOperations(opts) {
   });
 }
 
+// src/dialog.ts
+import fs2 from "node:fs";
+import os3 from "node:os";
+import path3 from "node:path";
+function expandTilde2(p) {
+  if (p === "~") return os3.homedir();
+  if (p.startsWith("~/")) return path3.join(os3.homedir(), p.slice(2));
+  return p;
+}
+var PATH_ALLOW = "Allow a path for this session";
+var PREFIX_ALLOW = "Allow a prefix for this session";
+var DENY = "Deny";
+async function askAccessDialog(ui, basePath, ownerTool) {
+  const title = "Access outside sandbox";
+  const choice = await ui.select(title, [PATH_ALLOW, PREFIX_ALLOW, DENY]);
+  if (!choice || choice === DENY) return void 0;
+  if (choice === PREFIX_ALLOW) {
+    const prefill = fs2.statSync(basePath).isDirectory() ? basePath : path3.dirname(basePath);
+    const entered2 = await ui.input("Prefix to allow (directory)", prefill);
+    if (entered2 === void 0 || entered2.trim() === "") return void 0;
+    return { tool: ownerTool, kind: "prefix", path: path3.resolve(expandTilde2(entered2.trim())) };
+  }
+  const entered = await ui.input("Path to allow", basePath);
+  if (entered === void 0 || entered.trim() === "") return void 0;
+  return { tool: ownerTool, kind: "path", path: path3.resolve(expandTilde2(entered.trim())) };
+}
+
+// src/persist.ts
+var GRANTS_ENTRY_TYPE = "pi-landrun.grants";
+var EMPTY = { grants: [], gateApproved: [] };
+function isEntry(x) {
+  return typeof x === "object" && x !== null && typeof x.tool === "string" && (x.kind === "path" || x.kind === "prefix") && typeof x.path === "string";
+}
+function isRecordData(x) {
+  return typeof x === "object" && x !== null && x.v === 1 && Array.isArray(x.grants) && x.grants.every(isEntry) && Array.isArray(x.gateApproved) && x.gateApproved.every(isEntry);
+}
+function appendGrantRecord(pi, grants, gateApproved) {
+  if (typeof pi?.appendEntry !== "function") return false;
+  const data = { v: 1, grants: [...grants], gateApproved: [...gateApproved] };
+  try {
+    pi.appendEntry(GRANTS_ENTRY_TYPE, data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function loadGrantRecord(sm) {
+  if (typeof sm !== "object" || sm === null) return { ...EMPTY };
+  const getEntries = typeof sm.getBranch === "function" ? sm.getBranch.bind(sm) : typeof sm.getEntries === "function" ? sm.getEntries.bind(sm) : void 0;
+  if (!getEntries) return { ...EMPTY };
+  try {
+    const entries = getEntries();
+    if (!Array.isArray(entries)) return { ...EMPTY };
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry?.type !== "custom" || entry.customType !== GRANTS_ENTRY_TYPE) continue;
+      if (isRecordData(entry.data)) {
+        return { grants: entry.data.grants, gateApproved: entry.data.gateApproved };
+      }
+    }
+  } catch {
+  }
+  return { ...EMPTY };
+}
+
+// src/describe.ts
+import os4 from "node:os";
+function lines(title, entries) {
+  return [`${title}:`, ...entries.length ? entries.map((e) => `  - ${e}`) : ["  - (none)"]];
+}
+function describeEffectiveAccess(cfg, cwd, grants, gateApproved) {
+  const home = os4.homedir();
+  const groups = policyDirGroups(
+    { enabled: true, extraReadPaths: cfg.extraReadPaths, extraWritePaths: cfg.extraWritePaths, envIgnore: [], timeout: 600 },
+    cwd,
+    { HOME: home }
+  );
+  const out = [];
+  out.push(...lines("sandbox (bash: read+write)", groups.rwx));
+  out.push(...lines("sandbox (bash: read-only)", groups.ro.filter((d) => !groups.rwx.includes(d))));
+  out.push(...lines("session grants", [
+    ...grants.map((e) => describeEntry(e, "sandbox")),
+    ...gateApproved.map((e) => describeEntry(e, "gate"))
+  ]));
+  return out.join("\n");
+  function describeEntry(e, scope) {
+    const kind = e.kind === "prefix" ? `prefix (covers ${e.path}/**)` : "path";
+    return `${e.tool} ${scope} ${kind} ${e.path}`;
+  }
+}
+
 // src/landrun.ts
 var OUTSIDE_ALLOWLIST = [
   "/dev/null",
@@ -240,12 +341,12 @@ var READ_ALLOWLIST = [
   "/lib64"
 ];
 function isInside(root, candidate) {
-  const rel = path3.relative(root, candidate);
-  return rel === "" || !rel.startsWith("../") && rel !== ".." && !path3.isAbsolute(rel);
+  const rel = path4.relative(root, candidate);
+  return rel === "" || !rel.startsWith("../") && rel !== ".." && !path4.isAbsolute(rel);
 }
-function expandTilde2(p) {
-  if (p === "~") return os3.homedir();
-  if (p.startsWith("~/")) return path3.join(os3.homedir(), p.slice(2));
+function expandTilde3(p) {
+  if (p === "~") return os5.homedir();
+  if (p.startsWith("~/")) return path4.join(os5.homedir(), p.slice(2));
   return p;
 }
 function fileGateReason(tool, rawPath, cwd, cfg = {
@@ -254,10 +355,10 @@ function fileGateReason(tool, rawPath, cwd, cfg = {
 }) {
   let p = String(rawPath ?? "").trim().replace(/:\d+$/, "");
   if (p === "") return null;
-  p = expandTilde2(p);
-  const resolved = path3.resolve(cwd, p);
+  p = expandTilde3(p);
+  const resolved = path4.resolve(cwd, p);
   if (isInside(cwd, resolved)) return null;
-  const policyDirs = ["/tmp", "/var/tmp", `${os3.homedir()}/.pi`, `${os3.homedir()}/.local`, ...OUTSIDE_ALLOWLIST];
+  const policyDirs = ["/tmp", "/var/tmp", `${os5.homedir()}/.pi`, `${os5.homedir()}/.local`, ...OUTSIDE_ALLOWLIST];
   if (tool === "read") policyDirs.push(...READ_ALLOWLIST, ...cfg.extraReadPaths);
   else policyDirs.push(...cfg.extraWritePaths);
   for (const base of policyDirs) {
@@ -265,35 +366,20 @@ function fileGateReason(tool, rawPath, cwd, cfg = {
   }
   return resolved;
 }
-async function askAccessDialog(ui, basePath, ownerTool) {
-  const choice = await ui.select("Access outside sandbox", [
-    `Allow ${basePath} for this session`,
-    "Allow a prefix for this session",
-    "Deny"
-  ]);
-  if (!choice || choice === "Deny") return void 0;
-  if (choice === "Allow a prefix for this session") {
-    const prefill = fs2.statSync(basePath).isDirectory() ? basePath : path3.dirname(basePath);
-    const entered = await ui.input("Prefix to allow (directory)", prefill);
-    if (entered === void 0 || entered.trim() === "") return void 0;
-    return { tool: ownerTool, kind: "prefix", path: path3.resolve(expandTilde2(entered.trim())) };
-  }
-  return { tool: ownerTool, kind: "path", path: basePath };
-}
 function findLandrunBin() {
-  const candidates = [path3.join(os3.homedir(), ".pi", "agent", "bin", "landrun")];
+  const candidates = [path4.join(os5.homedir(), ".pi", "agent", "bin", "landrun")];
   for (const candidate of candidates) {
     try {
-      fs2.accessSync(candidate, fs2.constants.X_OK);
+      fs3.accessSync(candidate, fs3.constants.X_OK);
       return candidate;
     } catch {
     }
   }
   for (const dir of (process.env.PATH ?? "").split(":")) {
     if (!dir) continue;
-    const candidate = path3.join(dir, "landrun");
+    const candidate = path4.join(dir, "landrun");
     try {
-      fs2.accessSync(candidate, fs2.constants.X_OK);
+      fs3.accessSync(candidate, fs3.constants.X_OK);
       return candidate;
     } catch {
     }
@@ -323,6 +409,14 @@ function piLandrun(pi) {
   let abiInfo;
   const grants = [];
   const gateApproved = [];
+  const record = () => appendGrantRecord(pi, grants, gateApproved);
+  const seed = (sm) => {
+    const loaded = loadGrantRecord(sm);
+    grants.length = 0;
+    grants.push(...loaded.grants);
+    gateApproved.length = 0;
+    gateApproved.push(...loaded.gateApproved);
+  };
   const getArgs = () => {
     const argv = buildLandrunArgs(cfg, cwd, grants);
     if (!netAllowed) return argv.filter((a) => a !== "--unrestricted-network");
@@ -378,6 +472,15 @@ function piLandrun(pi) {
       syncStatus(ctx.ui);
     }
   });
+  pi.registerCommand("grants", {
+    description: "Show the currently effective landrun permissions (policy, config extras, session grants)",
+    handler: async (_args, ctx) => {
+      ctx.ui.notify(
+        describeEffectiveAccess(cfg, ctx.cwd ?? cwd, grants, gateApproved),
+        "info"
+      );
+    }
+  });
   pi.on("session_start", async (_event, ctx) => {
     if (process.platform !== "linux") {
       ctx.ui.notify(`pi-landrun: unsupported on ${process.platform}, sandbox off`, "warning");
@@ -405,6 +508,7 @@ function piLandrun(pi) {
         ctx.ui.notify(`pi-landrun: ${e.message}`, "warning");
       }
     }
+    seed(ctx.sessionManager);
     syncStatus(ctx.ui);
   });
   pi.on("tool_call", async (event, ctx) => {
@@ -423,9 +527,8 @@ function piLandrun(pi) {
     }
     const entry = await askAccessDialog(ctx.ui, reason, tool);
     if (!entry) return { block: true, reason: `pi-landrun: user denied ${tool} access to ${reason}` };
-    if (entry.path !== entry.path) {
-    }
     gateApproved.push(entry);
+    record();
     return void 0;
   });
   const localDef = createBashToolDefinition(cwd);
@@ -500,9 +603,9 @@ ${stderrTail}`;
       if (!ctx.hasUI) {
         return errResult("pi-landrun: grants require interactive pi; ask the user to run pi interactively and grant access themselves.");
       }
-      let p = expandTilde2(params.path.trim());
-      p = path3.resolve(ctx.cwd ?? cwd, p);
-      if (!fs2.existsSync(p)) {
+      let p = expandTilde3(params.path.trim());
+      p = path4.resolve(ctx.cwd ?? cwd, p);
+      if (!fs3.existsSync(p)) {
         return errResult(`pi-landrun: "${p}" does not exist \u2014 the path is probably wrong. Re-read the command output and grant the path that was actually denied.`);
       }
       const entry = await askAccessDialog(ctx.ui, p, "bash");
@@ -510,6 +613,7 @@ ${stderrTail}`;
         return errResult(`pi-landrun: user denied access to ${p}. Do not ask again for it this session; find another way.`);
       }
       grants.push(entry);
+      record();
       return grantOk(
         `pi-landrun: granted ${entry.path}${entry.kind === "prefix" ? " (and everything under it)" : ""} for this session. Rerun the command now.`
       );
