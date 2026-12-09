@@ -80,3 +80,13 @@ test("extraWritePaths and extraReadPaths are included", () => {
 	assert.ok(rwxEntries.includes("/opt/write"));
 	assert.ok(roEntries.includes("/srv/read"));
 });
+
+test("policyDirGroups matches buildLandrunArgs base groups", async () => {
+	const { policyDirGroups } = await import("../src/policy.ts");
+	const cfg = { enabled: true, extraReadPaths: ["/srv/r"], extraWritePaths: ["/srv/w"], envIgnore: [], timeout: 600 };
+	const g = policyDirGroups(cfg, "/work", { HOME: "/home/t" });
+	assert.equal(g.rwx.join(","), "/work,/tmp,/var/tmp,/home/t/.pi,/home/t/.local,/srv/w");
+	assert.equal(g.ro.join(","), "/etc,/usr/share,/proc,/sys,/home/t/.pi,/home/t/.local,/srv/r");
+	assert.equal(g.rw.join(","), "/dev/null,/dev/shm");
+	assert.equal(g.rox.join(","), "/usr,/bin,/sbin,/lib,/lib64");
+});
