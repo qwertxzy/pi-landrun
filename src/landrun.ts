@@ -23,6 +23,7 @@ import { loadLandrunConfig, type LandrunConfig, type LoadedConfig } from "./conf
 import { buildLandrunArgs, type Grant } from "./policy.ts";
 import { buildHint, extractPaths, looksLikeSandboxDenial } from "./hint.ts";
 import { createLandrunOperations, detectAbi, type AbiInfo } from "./landrunOps.ts";
+import { askAccessDialog } from "./dialog.ts";
 import { appendGrantRecord, loadGrantRecord, type AccessEntry } from "./persist.ts";
 import { describeEffectiveAccess } from "./describe.ts";
 
@@ -74,31 +75,6 @@ export function fileGateReason(
 		if (resolved === base || resolved.startsWith(base + "/")) return null;
 	}
 	return resolved;
-}
-
-/**
- * The shared access dialog: allow the path (default, Enter), allow an
- * editable prefix (whole session), or deny. Returns an AccessEntry owned by
- * tool, or undefined on deny/abort.
- */
-async function askAccessDialog(
-	ui: { select(title: string, options: string[]): Promise<string | undefined>; input(title: string, placeholder?: string): Promise<string | undefined> },
-	basePath: string,
-	ownerTool: string,
-): Promise<AccessEntry | undefined> {
-	const choice = await ui.select("Access outside sandbox", [
-		`Allow ${basePath} for this session`,
-		"Allow a prefix for this session",
-		"Deny",
-	]);
-	if (!choice || choice === "Deny") return undefined;
-	if (choice === "Allow a prefix for this session") {
-		const prefill = fs.statSync(basePath).isDirectory() ? basePath : path.dirname(basePath);
-		const entered = await ui.input("Prefix to allow (directory)", prefill);
-		if (entered === undefined || entered.trim() === "") return undefined;
-		return { tool: ownerTool, kind: "prefix", path: path.resolve(expandTilde(entered.trim())) };
-	}
-	return { tool: ownerTool, kind: "path", path: basePath };
 }
 
 function findLandrunBin(): string | undefined {
