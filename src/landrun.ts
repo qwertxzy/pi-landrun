@@ -24,23 +24,11 @@ import { buildLandrunArgs, type Grant } from "./policy.ts";
 import { buildHint, extractPaths, looksLikeSandboxDenial } from "./hint.ts";
 import { createLandrunOperations, detectAbi, type AbiInfo } from "./landrunOps.ts";
 import { askAccessDialog } from "./dialog.ts";
+import { OUTSIDE_ALLOWLIST, READ_ALLOWLIST } from "./allowlists.ts";
 import { appendGrantRecord, loadGrantRecord, type AccessEntry } from "./persist.ts";
 import { describeEffectiveAccess } from "./describe.ts";
 
 export type { AccessEntry } from "./persist.ts";
-
-// Outside-cwd locations considered harmless for the file-tool gate
-// (ported from the retired workspace-guard).
-const OUTSIDE_ALLOWLIST = [
-	"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty",
-];
-
-// The sandbox READS these (policy ro/rox groups) — the read tool needs no prompt for them.
-const READ_ALLOWLIST = [
-	"/tmp", "/var/tmp", "/var/cache",
-	"/etc", "/usr/share", "/proc", "/sys",
-	"/usr", "/bin", "/sbin", "/lib", "/lib64",
-];
 
 function isInside(root: string, candidate: string): boolean {
 	const rel = path.relative(root, candidate);

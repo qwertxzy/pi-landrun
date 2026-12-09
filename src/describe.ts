@@ -8,6 +8,7 @@
 import os from "node:os";
 import type { LandrunConfig } from "./config.ts";
 import { policyDirGroups } from "./policy.ts";
+import { OUTSIDE_ALLOWLIST, READ_ALLOWLIST } from "./allowlists.ts";
 import type { AccessEntry } from "./persist.ts";
 
 type Config = Pick<LandrunConfig, "extraReadPaths" | "extraWritePaths">;
@@ -31,6 +32,7 @@ export function describeEffectiveAccess(
 	const out: string[] = [];
 	out.push(...lines("sandbox (bash: read+write)", groups.rwx));
 	out.push(...lines("sandbox (bash: read-only)", groups.ro.filter((d) => !groups.rwx.includes(d))));
+	out.push(...lines("file gate (read without prompt)", [...READ_ALLOWLIST, ...OUTSIDE_ALLOWLIST]));
 	out.push(...lines("session grants", [
 		...grants.map((e) => describeEntry(e, "sandbox")),
 		...gateApproved.map((e) => describeEntry(e, "gate")),

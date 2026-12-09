@@ -254,6 +254,29 @@ async function askAccessDialog(ui, basePath, ownerTool) {
   return { tool: ownerTool, kind: "path", path: path3.resolve(expandTilde2(entered.trim())) };
 }
 
+// src/allowlists.ts
+var OUTSIDE_ALLOWLIST = [
+  "/dev/null",
+  "/dev/stdin",
+  "/dev/stdout",
+  "/dev/stderr",
+  "/dev/tty"
+];
+var READ_ALLOWLIST = [
+  "/tmp",
+  "/var/tmp",
+  "/var/cache",
+  "/etc",
+  "/usr/share",
+  "/proc",
+  "/sys",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib64"
+];
+
 // src/persist.ts
 var GRANTS_ENTRY_TYPE = "pi-landrun.grants";
 var EMPTY = { grants: [], gateApproved: [] };
@@ -307,6 +330,7 @@ function describeEffectiveAccess(cfg, cwd, grants, gateApproved) {
   const out = [];
   out.push(...lines("sandbox (bash: read+write)", groups.rwx));
   out.push(...lines("sandbox (bash: read-only)", groups.ro.filter((d) => !groups.rwx.includes(d))));
+  out.push(...lines("file gate (read without prompt)", [...READ_ALLOWLIST, ...OUTSIDE_ALLOWLIST]));
   out.push(...lines("session grants", [
     ...grants.map((e) => describeEntry(e, "sandbox")),
     ...gateApproved.map((e) => describeEntry(e, "gate"))
@@ -319,27 +343,6 @@ function describeEffectiveAccess(cfg, cwd, grants, gateApproved) {
 }
 
 // src/landrun.ts
-var OUTSIDE_ALLOWLIST = [
-  "/dev/null",
-  "/dev/stdin",
-  "/dev/stdout",
-  "/dev/stderr",
-  "/dev/tty"
-];
-var READ_ALLOWLIST = [
-  "/tmp",
-  "/var/tmp",
-  "/var/cache",
-  "/etc",
-  "/usr/share",
-  "/proc",
-  "/sys",
-  "/usr",
-  "/bin",
-  "/sbin",
-  "/lib",
-  "/lib64"
-];
 function isInside(root, candidate) {
   const rel = path4.relative(root, candidate);
   return rel === "" || !rel.startsWith("../") && rel !== ".." && !path4.isAbsolute(rel);

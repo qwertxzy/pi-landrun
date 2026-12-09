@@ -23,3 +23,10 @@ test("empty input renders (none), renders all lines before grants", () => {
 	const out = describeEffectiveAccess({ extraReadPaths: [], extraWritePaths: [] }, "/work", [], []);
 	assert.match(out, /\(none\)/);
 });
+
+test("file gate read allowlist is listed (reads that never prompt)", () => {
+	const out = describeEffectiveAccess({ extraReadPaths: [], extraWritePaths: [] }, "/work", [], []);
+	assert.match(out, /file gate \(read without prompt\)/, "gate section present");
+	assert.match(out, /\/var\/cache/, "var/cache is readable without prompt");
+	assert.match(out, /\/dev\/null/, "allowlisted device reads shown");
+});
