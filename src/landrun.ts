@@ -23,6 +23,10 @@ import { loadLandrunConfig, type LandrunConfig, type LoadedConfig } from "./conf
 import { buildLandrunArgs, type Grant } from "./policy.ts";
 import { buildHint, extractPaths, looksLikeSandboxDenial } from "./hint.ts";
 import { createLandrunOperations, detectAbi, type AbiInfo } from "./landrunOps.ts";
+import { appendGrantRecord, loadGrantRecord, type AccessEntry } from "./persist.ts";
+import { describeEffectiveAccess } from "./describe.ts";
+
+export type { AccessEntry } from "./persist.ts";
 
 // Outside-cwd locations considered harmless for the file-tool gate
 // (ported from the retired workspace-guard).
@@ -120,8 +124,6 @@ function findLandrunBin(): string | undefined {
 	return undefined;
 }
 
-export type AccessEntry = { tool: string; kind: "path" | "prefix"; path: string };
-
 /** True when the entry list covers the resolved path for this tool. */
 export function isCovered(entries: readonly AccessEntry[], tool: string, resolved: string): boolean {
 	return entries.some(
@@ -146,6 +148,16 @@ export default function piLandrun(pi: ExtensionAPI) {
 	let abiInfo: AbiInfo | undefined;
 	const grants: AccessEntry[] = []; // sandbox ruleset entries (tool "bash")
 	const gateApproved: AccessEntry[] = []; // file-tool gate approvals, tool-scoped
+
+	// grants recorded as session-file entries so resume/fork restore them
+	const record = () => appendGrantRecord(pi, grants, gateApproved);
+	const seed = (sm: unknown) => {
+		const loaded = loadGrantRecord(sm);
+		grants.length = 0;
+		grants.push(...loaded.grants);
+		gateApproved.length = 0;
+		gateApproved.push(...loaded.gateApproved);
+	};
 
 	const getArgs = (): string[] => {
 		const argv = buildLandrunArgs(cfg, cwd, grants);
@@ -215,6 +227,16 @@ export default function piLandrun(pi: ExtensionAPI) {
 		},
 	});
 
+	pi.registerCommand("grants", {
+		description: "Show the currently effective landrun permissions (policy, config extras, session grants)",
+		handler: async (_args, ctx) => {
+			ctx.ui.notify(
+				describeEffectiveAccess(cfg, ctx.cwd ?? cwd, grants, gateApproved),
+				"info",
+			);
+		},
+	});
+
 	pi.on("session_start", async (_event, ctx) => {
 		if (process.platform !== "linux") {
 			ctx.ui.notify(`pi-landrun: unsupported on ${process.platform}, sandbox off`, "warning");
@@ -242,6 +264,7 @@ export default function piLandrun(pi: ExtensionAPI) {
 				ctx.ui.notify(`pi-landrun: ${(e as Error).message}`, "warning");
 			}
 		}
+		seed(ctx.sessionManager);
 		syncStatus(ctx.ui);
 	});
 
@@ -262,8 +285,8 @@ export default function piLandrun(pi: ExtensionAPI) {
 		}
 		const entry = await askAccessDialog(ctx.ui, reason, tool);
 		if (!entry) return { block: true, reason: `pi-landrun: user denied ${tool} access to ${reason}` };
-		if (entry.path !== entry.path) {}
 		gateApproved.push(entry);
+		record();
 		return undefined;
 	});
 
@@ -373,6 +396,7 @@ export default function piLandrun(pi: ExtensionAPI) {
 				return errResult(`pi-landrun: user denied access to ${p}. Do not ask again for it this session; find another way.`);
 			}
 			grants.push(entry);
+			record();
 			return grantOk(
 				`pi-landrun: granted ${entry.path}${entry.kind === "prefix" ? " (and everything under it)" : ""} for this session. Rerun the command now.`,
 			);

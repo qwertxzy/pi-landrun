@@ -126,3 +126,60 @@ test("isCovered: prefix covers descendants, grants apply to bash tool", () => {
 	assert.equal(isCovered(entries, "bash", "/opt/x/sub/deep"), true);
 	assert.equal(isCovered(entries, "bash", "/opt/other"), false);
 });
+
+test("resume: grants/gate entries recorded and restored across sessions", async () => {
+	const factory = (await import("../src/landrun.ts")).default;
+	const recorded: { customType: string; data?: unknown }[] = [];
+	const tools = new Map();
+	const commands = new Map();
+	const handlers: Record<string, Array<(e: unknown, c: unknown) => Promise<unknown>>> = {};
+	const pi = {
+		registerTool: (tool: { name: string }) => tools.set(tool.name, tool),
+		registerCommand: (name: string, cmd: unknown) => commands.set(name, cmd),
+		on: (ev: string, fn: (e: unknown, c: unknown) => Promise<unknown>) => (handlers[ev] ??= []).push(fn),
+		appendEntry: (customType: string, data?: unknown) => recorded.push({ customType, data }),
+	};
+	await (factory as (p: unknown) => Promise<void> | void)(pi);
+	assert.ok(commands.has("grants"), "/grants registered");
+
+	const branch = () => recorded.map((r) => ({ type: "custom", customType: r.customType, data: r.data }));
+	const startCtx = (sm: unknown) => ({ ui: { notify: () => {}, setStatus: () => {} }, cwd: os.tmpdir(), sessionManager: sm });
+
+	// session A: approve a write-gate path via the dialog stub
+	const uiA = { select: async (_t: string, options: string[]) => options[0], input: async (_t: string, ph?: string) => ph };
+	await handlers["session_start"][0]({}, startCtx({ getBranch: () => [] }));
+	const ev = (path: string) => ({ toolName: "write", input: { path } });
+	const approved = await handlers["tool_call"][0](ev("/opt/x/file"), { hasUI: true, ui: uiA, cwd: os.tmpdir(), sessionManager: { getBranch: () => [] } });
+	assert.equal(approved, undefined, "approved write goes through");
+	assert.equal(recorded.length, 1, "grant recorded as session entry");
+	// while session A is live: same path is covered (path grants cover exactly one node)
+	const covered = await handlers["tool_call"][0](ev("/opt/x/file"), { hasUI: true, ui: uiA, cwd: os.tmpdir(), sessionManager: { getBranch: () => [] } });
+	assert.equal(covered, undefined, "covered by gate approval");
+	assert.equal(recorded.length, 1, "covered call records nothing new");
+
+	// session B (resume): fresh instance state, branch carries the record
+	const tools2 = new Map(); const handlers2: Record<string, Array<(e: unknown, c: unknown) => Promise<unknown>>> = {};
+	const pi2 = { registerTool: (tool: { name: string }) => tools2.set(tool.name, tool), registerCommand: () => {}, on: (ev2: string, fn: (e: unknown, c: unknown) => Promise<unknown>) => (handlers2[ev2] ??= []).push(fn) };
+	await (factory as (p: unknown) => Promise<void> | void)(pi2);
+	await handlers2["session_start"][0]({}, startCtx({ getBranch: branch }));
+	// restored gate approval covers the exact granted write...
+	const resumed = await handlers2["tool_call"][0](ev("/opt/x/file"), { hasUI: false, cwd: os.tmpdir(), sessionManager: { getBranch: branch } });
+	assert.equal(resumed, undefined, "resumed approval covers writes without prompting");
+	// ...but stays tool-scoped: read of the same file still prompts (block under hasUI:false)
+	const readPrompt = await handlers2["tool_call"][0]({ toolName: "read", input: { path: "/opt/x/file" } }, { hasUI: false, cwd: os.tmpdir(), sessionManager: { getBranch: () => [] } });
+	assert.equal(readPrompt?.block, true, "gate approval does not leak across tools");
+});
+
+test("resume of a session with no recorded entries starts clean", async () => {
+	const factory = (await import("../src/landrun.ts")).default;
+	const tools = new Map();
+	const handlers: Record<string, Array<(e: unknown, c: unknown) => Promise<unknown>>> = {};
+	await (factory as (p: unknown) => Promise<void> | void)({
+		registerTool: (tool: { name: string }) => tools.set(tool.name, tool),
+		registerCommand: () => {},
+		on: (ev: string, fn: (e: unknown, c: unknown) => Promise<unknown>) => (handlers[ev] ??= []).push(fn),
+	}); // no appendEntry on this stub
+	await handlers["session_start"][0]({}, { ui: { notify: () => {}, setStatus: () => {} }, cwd: os.tmpdir(), sessionManager: { getBranch: () => [] } });
+	const blocked = await handlers["tool_call"][0]({ toolName: "write", input: { path: "/opt/y/f" } }, { hasUI: false, cwd: os.tmpdir(), sessionManager: { getBranch: () => [] } });
+	assert.equal(blocked?.block, true, "clean session still gates outside writes");
+});
