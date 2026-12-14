@@ -231,6 +231,60 @@ function createLandrunOperations(opts) {
 import fs2 from "node:fs";
 import os3 from "node:os";
 import path3 from "node:path";
+
+// src/inputDialog.ts
+import { Input } from "@earendil-works/pi-tui";
+function inputOverlayComponent(tui, theme, done, title, prefill) {
+  const input = new Input({ prompt: "> " });
+  input.setValue(prefill);
+  input.onSubmit = (value) => {
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      done(void 0);
+      return;
+    }
+    done(trimmed);
+  };
+  input.onEscape = () => done(void 0);
+  let cachedLines;
+  const refresh = () => {
+    cachedLines = void 0;
+    tui.requestRender();
+  };
+  return {
+    input,
+    render(width) {
+      if (cachedLines) return cachedLines;
+      const lines2 = [
+        theme.fg("accent", "\u2500".repeat(width)),
+        theme.fg("text", title),
+        ...input.render(width).map((l) => ` ${l}`),
+        theme.fg("dim", "Enter to allow what's shown (edit it if you want) \u2022 Esc to cancel"),
+        theme.fg("accent", "\u2500".repeat(width))
+      ];
+      cachedLines = lines2;
+      return lines2;
+    },
+    invalidate: () => {
+      cachedLines = void 0;
+    },
+    handleInput(data) {
+      input.handleInput(data);
+      refresh();
+    }
+  };
+}
+async function askPathInput(ui, title, prefill) {
+  if (typeof ui.custom !== "function") {
+    return await ui.input(title, prefill);
+  }
+  return await ui.custom(
+    (tui, theme, _kb, done) => inputOverlayComponent(tui, theme, done, title, prefill),
+    { blocked: { kind: "question", message: title } }
+  );
+}
+
+// src/dialog.ts
 function expandTilde2(p) {
   if (p === "~") return os3.homedir();
   if (p.startsWith("~/")) return path3.join(os3.homedir(), p.slice(2));
@@ -244,12 +298,17 @@ async function askAccessDialog(ui, basePath, ownerTool) {
   const choice = await ui.select(title, [PATH_ALLOW, PREFIX_ALLOW, DENY]);
   if (!choice || choice === DENY) return void 0;
   if (choice === PREFIX_ALLOW) {
-    const prefill = fs2.statSync(basePath).isDirectory() ? basePath : path3.dirname(basePath);
-    const entered2 = await ui.input("Prefix to allow (directory)", prefill);
+    let preset;
+    try {
+      preset = fs2.statSync(basePath).isDirectory() ? basePath : path3.dirname(basePath);
+    } catch {
+      preset = path3.dirname(basePath);
+    }
+    const entered2 = await askPathInput(ui, "Prefix to allow (directory)", preset);
     if (entered2 === void 0 || entered2.trim() === "") return void 0;
     return { tool: ownerTool, kind: "prefix", path: path3.resolve(expandTilde2(entered2.trim())) };
   }
-  const entered = await ui.input("Path to allow", basePath);
+  const entered = await askPathInput(ui, "Path to allow", basePath);
   if (entered === void 0 || entered.trim() === "") return void 0;
   return { tool: ownerTool, kind: "path", path: path3.resolve(expandTilde2(entered.trim())) };
 }

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AccessEntry } from "./persist.ts";
+import { askPathInput, type PathInputUI } from "./inputDialog.ts";
 
 function expandTilde(p: string): string {
 	if (p === "~") return os.homedir();
@@ -20,7 +21,7 @@ const PREFIX_ALLOW = "Allow a prefix for this session";
 const DENY = "Deny";
 
 export async function askAccessDialog(
-	ui: { select(title: string, options: string[]): Promise<string | undefined>; input(title: string, placeholder?: string): Promise<string | undefined> },
+	ui: PathInputUI,
 	basePath: string,
 	ownerTool: string,
 ): Promise<AccessEntry | undefined> {
@@ -28,14 +29,19 @@ export async function askAccessDialog(
 	const choice = await ui.select(title, [PATH_ALLOW, PREFIX_ALLOW, DENY]);
 	if (!choice || choice === DENY) return undefined;
 	if (choice === PREFIX_ALLOW) {
-		const prefill = fs.statSync(basePath).isDirectory() ? basePath : path.dirname(basePath);
-		const entered = await ui.input("Prefix to allow (directory)", prefill);
+		let preset: string;
+		try {
+			preset = fs.statSync(basePath).isDirectory() ? basePath : path.dirname(basePath);
+		} catch {
+			preset = path.dirname(basePath); // target may not exist yet (e.g. write gate)
+		}
+		const entered = await askPathInput(ui, "Prefix to allow (directory)", preset);
 		if (entered === undefined || entered.trim() === "") return undefined;
 		return { tool: ownerTool, kind: "prefix", path: path.resolve(expandTilde(entered.trim())) };
 	}
-	// PATH_ALLOW: the requested path prefilled — edit it if the sandbox
-	// sniffed a sibling/parent instead of what you want to allow.
-	const entered = await ui.input("Path to allow", basePath);
+	// PATH_ALLOW: the suggested path pre-filled in the box — Enter allows it
+	// as-is, or edit it if the sandbox sniffed a sibling/parent instead.
+	const entered = await askPathInput(ui, "Path to allow", basePath);
 	if (entered === undefined || entered.trim() === "") return undefined;
 	return { tool: ownerTool, kind: "path", path: path.resolve(expandTilde(entered.trim())) };
 }

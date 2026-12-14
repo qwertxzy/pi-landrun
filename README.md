@@ -29,7 +29,7 @@ Grants are recorded in the session file and restored on `pi --resume`
 | `/grants` | Show the currently effective permissions: base policy, config extras, live session grants |
 
 The access dialog prefills the requested path in an editable text box —
-Enter accepts it, edit it to allow something adjacent instead.
+Enter accepts it, edit it to allow something adjacent instead, Esc cancels.
 
 ## Why landrun / Landlock
 
