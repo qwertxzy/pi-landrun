@@ -290,27 +290,22 @@ function expandTilde2(p) {
   if (p.startsWith("~/")) return path3.join(os3.homedir(), p.slice(2));
   return p;
 }
-var PATH_ALLOW = "Allow a path for this session";
+function nearestExistingPath(p) {
+  let anchor = p;
+  while (anchor !== "/" && !fs2.existsSync(anchor)) anchor = path3.dirname(anchor);
+  return fs2.existsSync(anchor) ? anchor : null;
+}
 var PREFIX_ALLOW = "Allow a prefix for this session";
 var DENY = "Deny";
 async function askAccessDialog(ui, basePath, ownerTool) {
-  const title = "Access outside sandbox";
-  const choice = await ui.select(title, [PATH_ALLOW, PREFIX_ALLOW, DENY]);
+  const quick = `Allow ${basePath} for this session`;
+  const choice = await ui.select("Access outside sandbox", [quick, PREFIX_ALLOW, DENY]);
   if (!choice || choice === DENY) return void 0;
-  if (choice === PREFIX_ALLOW) {
-    let preset;
-    try {
-      preset = fs2.statSync(basePath).isDirectory() ? basePath : path3.dirname(basePath);
-    } catch {
-      preset = path3.dirname(basePath);
-    }
-    const entered2 = await askPathInput(ui, "Prefix to allow (directory)", preset);
-    if (entered2 === void 0 || entered2.trim() === "") return void 0;
-    return { tool: ownerTool, kind: "prefix", path: path3.resolve(expandTilde2(entered2.trim())) };
-  }
-  const entered = await askPathInput(ui, "Path to allow", basePath);
-  if (entered === void 0 || entered.trim() === "") return void 0;
-  return { tool: ownerTool, kind: "path", path: path3.resolve(expandTilde2(entered.trim())) };
+  if (choice === quick) return { tool: ownerTool, kind: "path", path: basePath };
+  const entered = await askPathInput(ui, "Prefix to allow for this session", basePath);
+  const firstLine = entered?.split("\n").find((l) => l.trim() !== "") ?? "";
+  if (firstLine.trim() === "") return void 0;
+  return { tool: ownerTool, kind: "prefix", path: path3.resolve(expandTilde2(firstLine.trim())) };
 }
 
 // src/allowlists.ts
@@ -667,7 +662,7 @@ ${stderrTail}`;
       }
       let p = expandTilde3(params.path.trim());
       p = path4.resolve(ctx.cwd ?? cwd, p);
-      if (!fs3.existsSync(p)) {
+      if (nearestExistingPath(p) === null) {
         return errResult(`pi-landrun: "${p}" does not exist \u2014 the path is probably wrong. Re-read the command output and grant the path that was actually denied.`);
       }
       const entry = await askAccessDialog(ctx.ui, p, "bash");

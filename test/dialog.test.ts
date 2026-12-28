@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askAccessDialog } from "../src/dialog.ts";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { askAccessDialog, nearestExistingPath } from "../src/dialog.ts";
 
 // ---- fakes -----------------------------------------------------------------
 
@@ -54,6 +57,22 @@ function uiThrowingOnInput(selectResult: string | undefined, selectCapture?: { o
 		},
 	};
 }
+
+// ---- nearestExistingPath ---------------------------------------------------
+
+test("nearestExistingPath: returns the path itself when it exists", () => {
+	assert.equal(nearestExistingPath(os.tmpdir()), os.tmpdir());
+	assert.equal(nearestExistingPath("/"), "/");
+});
+
+test("nearestExistingPath: missing leaf but existing ancestor → nearest existing ancestor", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-landrun-anchor-"));
+	try {
+		assert.equal(nearestExistingPath(path.join(dir, "ghost", "leaf")), dir);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
 
 // ---- tests -----------------------------------------------------------------
 

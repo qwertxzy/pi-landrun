@@ -9,8 +9,9 @@
  *
  * (Ported from pi-seatbelt's access.ts dialog flow.)
  */
-import path from "node:path";
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import type { AccessEntry } from "./persist.ts";
 import { askPathInput, type PathInputUI } from "./inputDialog.ts";
 
@@ -18,6 +19,17 @@ function expandTilde(p: string): string {
 	if (p === "~") return os.homedir();
 	if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
 	return p;
+}
+
+/**
+ * Nearest ancestor of p (including p itself) that exists on disk, or null when
+ * nothing on the chain exists — used to accept grant paths whose denied write
+ * never created the file (ported from pi-seatbelt's grant tool).
+ */
+export function nearestExistingPath(p: string): string | null {
+	let anchor = p;
+	while (anchor !== "/" && !fs.existsSync(anchor)) anchor = path.dirname(anchor);
+	return fs.existsSync(anchor) ? anchor : null;
 }
 
 const PREFIX_ALLOW = "Allow a prefix for this session";

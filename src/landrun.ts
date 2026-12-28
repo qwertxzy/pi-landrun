@@ -23,7 +23,7 @@ import { loadLandrunConfig, type LandrunConfig, type LoadedConfig } from "./conf
 import { buildLandrunArgs, type Grant } from "./policy.ts";
 import { buildHint, extractPaths, looksLikeSandboxDenial } from "./hint.ts";
 import { createLandrunOperations, detectAbi, type AbiInfo } from "./landrunOps.ts";
-import { askAccessDialog } from "./dialog.ts";
+import { askAccessDialog, nearestExistingPath } from "./dialog.ts";
 import { OUTSIDE_ALLOWLIST, READ_ALLOWLIST } from "./allowlists.ts";
 import { appendGrantRecord, loadGrantRecord, type AccessEntry } from "./persist.ts";
 import { describeEffectiveAccess } from "./describe.ts";
@@ -352,7 +352,10 @@ export default function piLandrun(pi: ExtensionAPI) {
 			}
 			let p = expandTilde(params.path.trim());
 			p = path.resolve(ctx.cwd ?? cwd, p);
-			if (!fs.existsSync(p)) {
+			// The denied path may not exist yet (a denied write never created
+			// the file) — accept it when some ancestor exists; refuse only if
+			// nothing on the chain exists (almost certainly a typo).
+			if (nearestExistingPath(p) === null) {
 				return errResult(`pi-landrun: "${p}" does not exist — the path is probably wrong. Re-read the command output and grant the path that was actually denied.`);
 			}
 			const entry = await askAccessDialog(ctx.ui, p, "bash");
