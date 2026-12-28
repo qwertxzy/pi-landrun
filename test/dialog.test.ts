@@ -1,8 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { askAccessDialog } from "../src/dialog.ts";
 
 // ---- fakes -----------------------------------------------------------------
@@ -29,29 +26,59 @@ function uiCustomEnter(selectResult: string | undefined, capture: { prefill?: st
 }
 
 /** Fake ui for the no-custom (non-tui) fallback. */
-function ui(selectResult: string | undefined, inputCapture?: { placeholder?: string; result?: string | undefined }) {
+function ui(selectResult: string | undefined, inputCapture?: { title?: string; placeholder?: string; result?: string | undefined }) {
 	return {
 		select: async (_t: string, _o: string[]) => selectResult,
-		input: async (_t: string, ph?: string) => {
-			if (inputCapture) inputCapture.placeholder = ph;
+		input: async (t: string, ph?: string) => {
+			if (inputCapture) {
+				inputCapture.title = t;
+				inputCapture.placeholder = ph;
+			}
 			return inputCapture?.result ?? ph;
+		},
+	};
+}
+
+/** Fake ui where any input/custom call is a bug (quick-allow must not open an editor). */
+function uiThrowingOnInput(selectResult: string | undefined, selectCapture?: { options?: string[] }) {
+	return {
+		select: async (_t: string, options: string[]) => {
+			if (selectCapture) selectCapture.options = options;
+			return selectResult;
+		},
+		input: async (): Promise<string | undefined> => {
+			throw new Error("input must not open for the quick grant");
+		},
+		custom: async (): Promise<string | undefined> => {
+			throw new Error("custom input must not open for the quick grant");
 		},
 	};
 }
 
 // ---- tests -----------------------------------------------------------------
 
-test("path choice: input is PRE-FILLED with the requested path; Enter accepts as-is", async () => {
-	const cap: { prefill?: string } = {};
-	const entry = await askAccessDialog(uiCustomEnter("Allow a path for this session", cap), "/etc/hosts", "bash");
-	assert.equal(cap.prefill, "/etc/hosts", "requested path pre-filled in the textbox itself");
+test("path choice: grants immediately, never opens an input", async () => {
+	const entry = await askAccessDialog(uiThrowingOnInput("Allow /etc/hosts for this session"), "/etc/hosts", "bash");
 	assert.deepEqual(entry, { tool: "bash", kind: "path", path: "/etc/hosts" });
 });
 
-test("path choice: typing continues the prefilled value (subpath edit)", async () => {
+test("options are the dynamic quick-allow label, the prefix option, and Deny", async () => {
+	const cap: { options?: string[] } = {};
+	await askAccessDialog(uiThrowingOnInput(undefined, cap), "/etc/hosts", "bash");
+	assert.deepEqual(cap.options, ["Allow /etc/hosts for this session", "Allow a prefix for this session", "Deny"]);
+});
+
+test("prefix choice: editor pre-filled with the asked path itself (not the dirname)", async () => {
+	const cap: { prefill?: string } = {};
+	const entry = await askAccessDialog(uiCustomEnter("Allow a prefix for this session", cap), "/etc/hosts", "bash");
+	assert.equal(cap.prefill, "/etc/hosts");
+	assert.deepEqual(entry, { tool: "bash", kind: "prefix", path: "/etc/hosts" });
+});
+
+test("prefix choice: typing continues the prefilled value (trim to a directory)", async () => {
 	let inputRef: { getValue(): string; handleInput(data: string): void };
 	const ui = {
-		select: async () => "Allow a path for this session",
+		select: async () => "Allow a prefix for this session",
 		input: async (_t: string, ph?: string) => ph,
 		custom: async <T>(
 			factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: T | undefined) => void) => Record<string, unknown>,
@@ -59,17 +86,18 @@ test("path choice: typing continues the prefilled value (subpath edit)", async (
 			await new Promise<T | undefined>((resolve) => {
 				const component = factory(stubTui, stubTheme, {}, (v: T | undefined) => resolve(v));
 				inputRef = component.input as { getValue(): string; handleInput(data: string): void };
-				inputRef.handleInput(".txt"); // edit from the end of the prefill
+				// emulate trimming "/etc/hosts" back to "/etc": backspaces then Enter
+				for (let i = 0; i < "/hosts".length; i++) inputRef.handleInput("\x7f"); // backspace
 				inputRef.handleInput("\n");
 			}),
 	};
-	const entry = await askAccessDialog(ui, "/var/log", "bash");
-	assert.deepEqual(entry, { tool: "bash", kind: "path", path: "/var/log.txt" });
+	const entry = await askAccessDialog(ui, "/etc/hosts", "bash");
+	assert.deepEqual(entry, { tool: "bash", kind: "prefix", path: "/etc" });
 });
 
-test("path choice: Escape cancels (no grant)", async () => {
+test("prefix choice: Escape cancels (no grant)", async () => {
 	const ui = {
-		select: async () => "Allow a path for this session",
+		select: async () => "Allow a prefix for this session",
 		input: async (_t: string, ph?: string) => ph,
 		custom: async <T>(
 			factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: T | undefined) => void) => Record<string, unknown>,
@@ -87,30 +115,31 @@ test("path choice: Escape cancels (no grant)", async () => {
 	assert.equal(await askAccessDialog(ui, "/etc/hosts", "bash"), undefined);
 });
 
-test("prefix choice: input pre-filled with the nearest directory; Enter accepts", async () => {
-	const cap: { prefill?: string } = {};
-	const file = path.join(os.tmpdir(), "pi-landrun-dialog-test", "file.txt");
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.writeFileSync(file, "x");
-	const entry = await askAccessDialog(uiCustomEnter("Allow a prefix for this session", cap), file, "bash");
-	assert.equal(cap.prefill, path.dirname(file), "directory pre-filled, not the file");
-	assert.deepEqual(entry, { tool: "bash", kind: "prefix", path: path.dirname(file) });
+test("prefix choice: empty submit cancels", async () => {
+	const ui = {
+		select: async () => "Allow a prefix for this session",
+		input: async (_t: string, ph?: string) => ph,
+		custom: async <T>(
+			factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: T | undefined) => void) => Record<string, unknown>,
+		): Promise<T | undefined> =>
+			await new Promise<T | undefined>((resolve) => {
+				const component = factory(stubTui, stubTheme, {}, (v: T | undefined) => resolve(v));
+				const input = component.input as { getValue(): string; handleInput(data: string): void };
+				const len = input.getValue().length; // snapshot: getValue() shrinks as we delete
+				for (let i = 0; i < len; i++) input.handleInput("\x7f");
+				input.handleInput("\n");
+			}),
+	};
+	assert.equal(await askAccessDialog(ui, "/etc/hosts", "bash"), undefined);
 });
 
-test("prefix choice: missing target still prefills (dirname), no stat crash", async () => {
-	const cap: { prefill?: string } = {};
-	const ghost = path.join(os.tmpdir(), "pi-landrun-dialog-test", "does-not-exist.bin");
-	const entry = await askAccessDialog(uiCustomEnter("Allow a prefix for this session", cap), ghost, "bash");
-	assert.equal(cap.prefill, path.dirname(ghost));
-	assert.deepEqual(entry, { tool: "bash", kind: "prefix", path: path.dirname(ghost) });
-});
-
-// fallback when no custom UI (non-tui): old placeholder hint, Enter = placeholder
-test("no-custom fallback keeps placeholder hint semantics", async () => {
-	const cap: { placeholder?: string } = {};
-	const entry = await askAccessDialog(ui("Allow a path for this session", cap), "/etc/hosts", "bash");
+// fallback when no custom UI (non-tui): input(title, prefill) semantics
+test("no-custom fallback: prefix option goes through input() with the prefilled path", async () => {
+	const cap: { title?: string; placeholder?: string } = {};
+	const entry = await askAccessDialog(ui("Allow a prefix for this session", cap), "/etc/hosts", "bash");
+	assert.equal(cap.title, "Prefix to allow for this session");
 	assert.equal(cap.placeholder, "/etc/hosts");
-	assert.deepEqual(entry, { tool: "bash", kind: "path", path: "/etc/hosts" });
+	assert.deepEqual(entry, { tool: "bash", kind: "prefix", path: "/etc/hosts" });
 });
 
 test("selection with Deny or undefined returns undefined", async () => {

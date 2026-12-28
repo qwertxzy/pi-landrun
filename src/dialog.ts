@@ -1,12 +1,16 @@
 /**
- * The shared access dialog: allow a path (editable, prefilled with the
- * requested one — Enter accepts as-is), allow an editable prefix (whole
- * session), or deny. Returns an AccessEntry owned by tool, or undefined
- * on deny/abort.
+ * The shared access dialog — three options, one Enter each:
+ *   1. "Allow <path> for this session" — granted, no editor (default, Enter)
+ *   2. "Allow a prefix for this session" — opens an input PRE-FILLED with the
+ *      asked path; the user edits it (e.g. trims to a directory) and presses
+ *      Enter to grant that prefix. Esc/empty cancels.
+ *   3. "Deny"
+ * Returns an AccessEntry owned by tool, or undefined on deny/abort.
+ *
+ * (Ported from pi-seatbelt's access.ts dialog flow.)
  */
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import os from "node:os";
 import type { AccessEntry } from "./persist.ts";
 import { askPathInput, type PathInputUI } from "./inputDialog.ts";
 
@@ -16,7 +20,6 @@ function expandTilde(p: string): string {
 	return p;
 }
 
-const PATH_ALLOW = "Allow a path for this session";
 const PREFIX_ALLOW = "Allow a prefix for this session";
 const DENY = "Deny";
 
@@ -25,23 +28,14 @@ export async function askAccessDialog(
 	basePath: string,
 	ownerTool: string,
 ): Promise<AccessEntry | undefined> {
-	const title = "Access outside sandbox";
-	const choice = await ui.select(title, [PATH_ALLOW, PREFIX_ALLOW, DENY]);
+	const quick = `Allow ${basePath} for this session`;
+	const choice = await ui.select("Access outside sandbox", [quick, PREFIX_ALLOW, DENY]);
 	if (!choice || choice === DENY) return undefined;
-	if (choice === PREFIX_ALLOW) {
-		let preset: string;
-		try {
-			preset = fs.statSync(basePath).isDirectory() ? basePath : path.dirname(basePath);
-		} catch {
-			preset = path.dirname(basePath); // target may not exist yet (e.g. write gate)
-		}
-		const entered = await askPathInput(ui, "Prefix to allow (directory)", preset);
-		if (entered === undefined || entered.trim() === "") return undefined;
-		return { tool: ownerTool, kind: "prefix", path: path.resolve(expandTilde(entered.trim())) };
-	}
-	// PATH_ALLOW: the suggested path pre-filled in the box — Enter allows it
-	// as-is, or edit it if the sandbox sniffed a sibling/parent instead.
-	const entered = await askPathInput(ui, "Path to allow", basePath);
-	if (entered === undefined || entered.trim() === "") return undefined;
-	return { tool: ownerTool, kind: "path", path: path.resolve(expandTilde(entered.trim())) };
+	if (choice === quick) return { tool: ownerTool, kind: "path", path: basePath };
+	// prefix: editor pre-fills with the asked path itself; Enter submits,
+	// Esc cancels (undefined)
+	const entered = await askPathInput(ui, "Prefix to allow for this session", basePath);
+	const firstLine = entered?.split("\n").find((l) => l.trim() !== "") ?? "";
+	if (firstLine.trim() === "") return undefined;
+	return { tool: ownerTool, kind: "prefix", path: path.resolve(expandTilde(firstLine.trim())) };
 }
